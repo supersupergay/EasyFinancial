@@ -1,0 +1,120 @@
+"""Disconnect the browser and serve the built file from memory, without a web server."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os, json
+from playwright.sync_api import sync_playwright
+from zipfile import ZipFile
+
+with TemporaryDirectory() as tmp, sync_playwright() as pw:
+    executable = os.getenv('CHROMIUM')
+    browser = pw.chromium.launch(executable_path=executable or None)
+    page = browser.new_page(offline=True,locale='zh-CN')
+    page.set_default_timeout(4000)
+    errors, requests = [], []
+    page.on('pageerror',lambda err: errors.append(str(err)))
+    page.on('request',lambda req: requests.append(req.url))
+    path = Path('dist/EasyFinancial.html').resolve()
+    url = path.as_uri()
+    if executable:
+        url = 'http://localhost/'
+        page.route(url,lambda r:r.fulfill(path=path))
+    page.goto(url)
+    def click(act):
+        page.locator('[data-act="'+act+'"]').first.click()
+    def save():
+        page.click('dialog [type=submit]')
+        page.wait_for_timeout(100)
+        if page.locator('#error').count():
+            assert not page.inner_text('#error'),page.inner_text('#error')
+    def download(name,fn):
+        with page.expect_download() as dl:
+            fn()
+        dst=Path(tmp)/name
+        dl.value.save_as(dst)
+        if name.endswith('.xlsx'):
+            assert ZipFile(dst).testzip() is None
+        return dst
+    def create(name,month):
+        click('switch')
+        click('create')
+        page.fill('[name=name]',name)
+        page.fill('[name=start]',month)
+        save()
+    def upload(action,path):
+        click(action)
+        page.set_input_files('[name=file]',path)
+        save()
+        page.wait_for_selector('dialog h2:text("确认")')
+        save()
+    def active():
+        state=json.loads(page.evaluate('localStorage.getItem("easyfinancial.v1")'))
+        return next(b for b in state['books'] if b['id']==state['active'])
+    try:
+        assert '示例账套' in page.inner_text('body')
+        create('模拟商店','2025-01')
+        page.fill('[data-key="1"]','100.20')
+        page.fill('[data-key="48"]','100.20')
+        click('saveOpen')
+        click('nav:1')
+        click('add')
+        page.fill('[name=date]','2025-01-02')
+        page.fill('[name=amount]','20.30')
+        page.fill('[name=desc]','一笔服务费')
+        save()
+        assert '20.30' in page.inner_text('.table')
+        click('edit:0')
+        page.fill('[name=amount]','21.30')
+        save()
+        click('add')
+        page.select_option('[name=type]','自定义分录')
+        page.select_option('[name=k]','b36')
+        page.fill('[name=amount]','1.27')
+        save()
+        page.reload()
+        assert '122.77' in page.inner_text('.cards')
+        click('export')
+        forms=download('forms.xlsx',save)
+        assert 'xl/worksheets/sheet3.xml' in ZipFile(forms).namelist()
+        click('nav:1')
+        rows=download('rows.xlsx',lambda:click('rows'))
+        click('delete:1')
+        save()
+        assert len(active()['entries'])==1
+        upload('import',rows)
+        assert len(active()['entries'])==2
+        click('nav:7')
+        backup=download('backup.json',lambda:click('backup'))
+        previous=active()
+        upload('restore',backup)
+        assert active()['entries']==previous['entries'] and previous['id']!=active()['id']
+        create('模拟商店','2025-02')
+        upload('uploadForms',forms)
+        click('saveOpen')
+        assert active()['open']['b']['1']==12277
+        assert active()['open']['y']['1']==10020
+        assert active()['open']['c']['1']==2257
+        assert active()['open']['p']['1']==2130
+        click('nav:3')
+        assert '122.77' in page.inner_text('.paper')
+        click('nav:4')
+        assert '21.30' in page.inner_text('.paper')
+        click('nav:5')
+        assert '22.57' in page.inner_text('.paper')
+        click('nav:0')
+        click('period')
+        click('month:2025-12')
+        click('export')
+        page.select_option('[name=format]','print')
+        save()
+        assert page.locator('#print .paper').count()==3
+        assert len(page.pdf(prefer_css_page_size=True))>10000
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth')<=390
+        assert not errors,errors
+        assert not [u for u in requests if not u.startswith('blob:') and u!=url],requests
+        print('通过：离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
+    except Exception:
+        print(errors, page.locator('body').inner_text()[-400:])
+        raise
+    finally:
+        browser.close()
