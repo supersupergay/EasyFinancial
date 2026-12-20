@@ -1,5 +1,5 @@
 import { general } from './general.js'
-import { check, cents, money, shift, pad, titles, small, combine } from './model.js'
+import { check, cents, money, shift, pad, titles, small, combine, hasColumn } from './model.js'
 const radicals = {
   '⻓': '长',
   '⻛': '风',
@@ -484,16 +484,25 @@ function readColumn(sheet, h, kind, col, s, context, adjustments, recalculate = 
   check(!missing, '缺少关键项目：' + source[missing])
   const full = s.full(kind, all)
   if (recalculate) return full
-  checkTotals(s, kind, all, full, blank, context, adjustments)
-  if (bs) check(full[s.assets] === full[s.total], '资产负债表不平衡')
+  try {
+    checkTotals(s, kind, all, full, blank, context, adjustments)
+    if (bs)
+      check(
+        full[s.assets] === full[s.total],
+        '资产负债表不平衡，资产与负债及权益相差 ' + money(full[s.assets] - full[s.total]) + ' 元',
+      )
+  } catch (err) {
+    err.mismatch = true
+    throw err
+  }
   return full
 }
+const quarterly = (year, q) => year + '年' + '一二三四'[q - 1] + '季报'
 // Only show sources that have a destination in the opening balances or comparatives.
 export function importPeriods(start, standard) {
   const prior = shift(start, -1)
   const oldYear = Number(start.slice(0, 4)) - 1
   const month = Number(prior.slice(-2))
-  const quarterly = (year, q) => year + '年' + '一二三四'[q - 1] + '季报'
   const options = []
   if (month % 3) options.push(['prior', prior.slice(0, 4) + '年' + month + '月报'])
   for (let q = Math.floor((Number(start.slice(-2)) - 1) / 3); q >= 1; q--)
@@ -504,11 +513,52 @@ export function importPeriods(start, standard) {
   } else if (month === 12) options.push(['prior', quarterly(oldYear, 4)])
   return options
 }
+// Follow each flow backwards only as far as its most recent cumulative column.
+// A standalone comparison quarter does not imply an annual import.
+export function missingReports(start, open) {
+  const [year, month] = shift(start, -1).split('-').map(Number)
+  const jan = month === 12
+  const through = month / 3
+  const history = jan ? open.comparisons : open.quarters
+  const at = (q) => history?.[year + '-Q' + q]
+  const closing = Number.isInteger(through) && at(through)
+  const has = (key) => hasColumn(open, key)
+  if (!['b', 'y', 'p', 'c', 'lp', 'lc'].some(has) && !open.quarters && !closing) return []
+  const target = jan ? year + '年报' : month % 3 ? year + '年' + month + '月报' : quarterly(year, through)
+  const gaps = new Map()
+  function add(period, name) {
+    if (!gaps.has(period)) gaps.set(period, [])
+    gaps.get(period).push(name)
+  }
+  if ((!has('b') && !closing?.b) || (!jan && !has('y') && !closing?.y)) add(target, titles[0])
+  for (const [kind, title] of [
+    ['p', titles[1]],
+    ['c', titles[2]],
+  ]) {
+    if (has(jan ? 'l' + kind : kind) || closing?.['y' + kind]) continue
+    if (!closing?.[kind]) {
+      add(target, title)
+      continue
+    }
+    for (let q = through - 1; q >= 1; q--) {
+      if (at(q)?.['y' + kind]) break
+      if (!at(q)?.[kind]) add(quarterly(year, q), title)
+    }
+  }
+  if (!jan && (has('lp') || has('lc'))) {
+    if (!has('lp')) add(year - 1 + '年报', titles[1])
+    if (!has('lc')) add(year - 1 + '年报', titles[2])
+  }
+  return [...gaps].map(
+    ([period, names]) => period + (names.length === 3 ? '' : '（' + names.join('、') + '）'),
+  )
+}
+
 // Keep reported quarterly figures separate from derived year-to-date values.
 // A later upload of an earlier quarter must not replace the opening balance.
 function quarterMismatch(kind, message) {
   const error = Error(message)
-  error.edit = { kind }
+  error.edit = { kind, mismatch: true }
   throw error
 }
 function rollForward(quarters, year, through, standard) {
@@ -557,7 +607,7 @@ function rollForward(quarters, year, through, standard) {
   return totals
 }
 
-function saveQuarter(result, start, q, incoming, company, standard, accept, notes) {
+function saveQuarter(result, start, q, incoming, company, standard, accept) {
   const year = start.slice(0, 4),
     id = year + '-Q' + q
   const quarters = (result.quarters ??= {})
@@ -588,10 +638,7 @@ function saveQuarter(result, start, q, incoming, company, standard, accept, note
   // Defer the closing balance together with incomplete cash flows. This
   // allows out-of-order imports to be saved without creating a false opening.
   const pending = (closing.c && !totals.c) || (closing.p && !totals.p)
-  if (pending) {
-    notes.push('已记录单季数。补齐此前季报后，程序将自动汇总并更新期初。')
-    return
-  }
+  if (pending) return
   for (const key of ['b', 'y']) {
     if (closing[key] && ((id === last && incoming[key]) || wasPending)) accept(key, 'b', closing[key])
   }
@@ -636,7 +683,6 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     review = [],
     adjustments = []
   const incoming = {},
-    notes = [],
     differences = []
   const priorQuarter = open.quarters?.[target.slice(0, 4) + '-Q' + quarter]
   function recordQuarter(key, kind, values) {
@@ -669,7 +715,7 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     const title = comparison ? (key.startsWith('y') ? '同期累计' : '同期单季') : labels[key]
     const prior = comparison
       ? open.comparisons?.[oldYear + '-Q' + compare]?.[key]
-      : Object.values(open[key]).some(Boolean)
+      : hasColumn(open, key)
         ? standard.full(kind, open[key])
         : null
     const duplicate = incoming[key] === values || incoming['y' + key] === values
@@ -729,7 +775,7 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
           adjustments,
         )
       } catch (err) {
-        err.edit = { sheet, col: column, kind }
+        err.edit = { sheet, col: column, kind, mismatch: err.mismatch }
         throw err
       }
     }
@@ -830,7 +876,9 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
         quarterMismatch(kind, '第 ' + q + ' 季度的本年累计与逐季汇总结果不符')
     }
     if (!total) {
-      throw Error(name + '未列本年累计金额，缺少第 ' + missing + ' 季度数据。请提供含累计金额的报表。')
+      throw Error(
+        '缺少导入 · ' + name + '未列本年累计金额，缺少第 ' + missing + ' 季度数据。请提供含累计金额的报表。',
+      )
     }
     accept(key, kind, total)
   }
@@ -849,7 +897,7 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     }
   }
   if (quarter && Object.keys(incoming).length) {
-    saveQuarter(result, start, quarter, incoming, [...companies][0], standard, accept, notes)
+    saveQuarter(result, start, quarter, incoming, [...companies][0], standard, accept)
     found.add('history')
   }
   check(found.size, '未找到对应报表，请核对文件类型、报表名称及期间')
@@ -860,7 +908,6 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     company: [...companies][0],
     target,
     review,
-    notes,
     differences,
     adjustments: [...new Set(adjustments)],
   }

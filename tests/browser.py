@@ -160,11 +160,17 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         create('示例甲','2025-07','general')
         upload('uploadForms',q1[1],source='quarter1')
         click('saveOpen')
+        assert '待补齐' in page.inner_text('.openingStats')
+        assert '2025年二季报' in page.inner_text('.missingReports')
+        assert '数据不符' not in page.inner_text('#openSummary')
         assert active()['open']['quarters']['2025-Q1']['b'][1]==150000
         assert not active()['open']['b'].get('1')
         page.reload()
         click('nav:2')
+        assert '缺少导入' in page.inner_text('#openSummary')
         upload('uploadForms',q2[0],source='quarter2')
+        assert '校验通过' in page.inner_text('.openingStats')
+        assert page.locator('.missingReports').count()==0
         click('saveOpen')
         assert active()['open']['p']['1']==62345 and active()['open']['b']['1']==166000
         assert len(active()['open']['quarters'])==2
@@ -257,6 +263,8 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.select_option('[name=source]',label='2025年四季报')
         save()
         page.wait_for_selector('.review')
+        assert '2025年三季报' in page.inner_text('dialog .missingReports')
+        assert '数据不符' not in page.inner_text('dialog')
         assert '来源单位　示例甲' in page.inner_text('dialog') and '报送日期' not in page.inner_text('dialog')
         save()
         click('saveOpen')
@@ -270,6 +278,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         sample.pdf(path=annual_file,format='A4')
         upload('uploadForms',annual_file)
         click('saveOpen')
+        assert '校验通过' in page.inner_text('.openingStats')
         assert active()['open']['lp']['1']==23456 and active()['open']['lc']['34']==100000
         assert active()['open']['lc']['3']==4056 and active()['open']['lc']['8']==600
         # Real PDF import of an annual loss. Prior-year figures must stay in the other column.
@@ -300,6 +309,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         click('close')
         annual_profit('-387.49')
         page.wait_for_selector('dialog.editReport')
+        assert '数据不符' in page.inner_text('dialog') and '缺少导入' not in page.inner_text('dialog')
         assert '相差 0.01 元' in page.inner_text('dialog') and active()==before
         page.fill('[aria-label^="（一）持续经营净利润"]','-387.50')
         save()
@@ -323,13 +333,43 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         click('saveOpen')
         assert active()['open']['lp']['1']==-38750 and active()['open']['lp']['26']==0
         assert active()['open']['p']==before['open']['p']
+        # Partial PDFs, followed by an internally balanced but conflicting cash statement.
+        create('示例甲','2025-04','general')
+        def first_quarter_file(title,code,header,body):
+            html=tax_page(title,code,header,body).replace('2025-10-01','2025-01-01').replace('2025-12-31','2025-03-31')
+            sample.set_content('<html lang="zh-CN"><style>table{table-layout:fixed;width:100%;font-size:12px}td{text-align:right}td:first-child,td:nth-child(4){text-align:left}</style>'+html+'</html>')
+            sample.pdf(path=tax_file,format='A4')
+            click('uploadForms')
+            page.set_input_files('[name=file]',tax_file)
+            save()
+            page.wait_for_selector('dialog .review')
+        first_quarter_file('资产负债表',1,bs_header,balance)
+        assert '现金流量表' in page.inner_text('dialog .missingReports')
+        assert '数据不符' not in page.inner_text('dialog')
+        save()
+        click('saveOpen')
+        assert '缺少导入' in page.inner_text('#toast')
+        assert '数据不符' not in page.inner_text('#openSummary')
+        first_quarter_file('现金流量表',3,flow_header,cash.replace('1,000.00','1,001.00').replace('1,234.56','1,235.56'))
+        assert '2025年一季报（利润表）' in page.inner_text('dialog .missingReports')
+        assert '数据不符' in page.inner_text('dialog .warn') and '相差 1.00 元' in page.inner_text('dialog .warn')
+        click('close')
+        first_quarter_file('现金流量表',3,flow_header,cash)
+        assert '数据不符' not in page.inner_text('dialog')
+        save()
+        first_quarter_file('利润表',2,flow_header,profit)
+        assert page.locator('dialog .missingReports').count()==0
+        save()
+        click('saveOpen')
+        assert '校验通过' in page.inner_text('.openingStats')
+        assert active()['open']['b']['1']==123456
         sample.close()
         click('nav:0')
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth')<=390
         assert not errors,errors
         assert not [u for u in requests if not u.startswith('blob:') and u!=url],requests
-        print('通过：单一期间选择、年报与四季报分开取数、上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、季末余额与同期比较、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
+        print('通过：分次导入缺表和实际差异分别提示、单一期间选择、年报与四季报分开取数、上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、季末余额与同期比较、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
     except Exception:
         print(errors, page.locator('body').inner_text()[-400:])
         raise

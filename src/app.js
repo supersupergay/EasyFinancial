@@ -9,6 +9,7 @@ import {
   direction,
   entry,
   goodMonth,
+  hasColumn,
   lastDay,
   money,
   reports,
@@ -19,7 +20,7 @@ import {
   pad,
 } from './model.js'
 import { editableCopy, editReport } from './review.js'
-import { importPeriods, parseStatements } from './tables.js'
+import { importPeriods, missingReports, parseStatements } from './tables.js'
 import { demo, today, thisMonth, createBook } from './demo.js'
 import { icon, mark, esc, btn, monthLabel, cards, charts, ledger, paper } from './views.js'
 import { download, exportForms, exportRows, readForms, importRows } from './files.js'
@@ -435,12 +436,41 @@ function help() {
   ${notice('程序无需联网。账套保存在本机，建议每次结账后通过「数据备份」保存一份副本。')}</div>`,
   )
 }
+function importStatus(open) {
+  const { openingCheck } = calculate({ ...book, open, entries: [] }, book.start)
+  const missing = missingReports(book.start, open)
+  const base = book.start.endsWith('-01') ? 'b' : 'y'
+  const annual = []
+  if (hasColumn(open, 'lc') && hasColumn(open, base)) {
+    const difference =
+      standard.full('c', open.lc)[standard.end] - standard.cash(standard.full('b', open[base]))
+    if (difference) annual.push('上年末现金与资产负债表相差 ' + money(difference) + ' 元，请核对上年数据')
+  }
+  return { ...openingCheck, missing, annual }
+}
+function statusNotices({ missing, mismatches, missingCash, annual }, preview = false) {
+  const differences = [...mismatches, ...annual]
+  const action = preview ? '先点击「填入期初」，再' : ''
+  const timing = missingCash ? '，补齐现金数据后再保存' : ''
+  return (
+    (missing.length
+      ? `<div class="missingReports">${notice('<b>缺少导入</b>　' + missing.map(esc).join('、') + '。<br>' + action + '继续导入对应报表或手工填写' + timing + '。')}</div>`
+      : '') +
+    (differences.length ? notice('<b>数据不符</b>　' + differences.map(esc).join('<br>'), true) : '')
+  )
+}
 function openSummary() {
   const { full, assets, total } = standard
   const b = full('b', draft.b)
-  const issues = calculate({ ...book, open: draft, entries: [] }, book.start).issues
+  const status = importStatus(draft)
+  const badge =
+    status.mismatches.length || status.annual.length
+      ? '<span class="down">' + icon('TriangleAlert', 16) + '数据不符</span>'
+      : status.missing.length
+        ? '<span class="pending">' + icon('Info', 16) + '待补齐</span>'
+        : '<span class="up">' + icon('CircleCheck', 16) + '校验通过</span>'
   return `<div class="openingStats"><span>期初资产 <b>¥ ${money(b[assets])}</b></span><span>负债及权益 <b>¥ ${money(b[total])}</b></span>
-  <span class="${issues.length ? 'down' : 'up'}">${icon(issues.length ? 'TriangleAlert' : 'CircleCheck', 16)}${issues.length ? '待核对' : '校验通过'}</span></div>${issues.length ? notice(issues.map(esc).join('<br>'), true) : ''}`
+  ${badge}</div>${statusNotices(status)}`
 }
 function initial() {
   const { keys, names, detail } = standard
@@ -482,7 +512,9 @@ function initial() {
 function readDraft() {
   for (const el of document.querySelectorAll('[data-key]')) {
     try {
-      draft[openKey][el.dataset.key] = cents(el.value)
+      // Merely viewing an untouched blank tab must not create a zero-valued column.
+      if (el.value.trim() || Object.hasOwn(draft[openKey], el.dataset.key))
+        draft[openKey][el.dataset.key] = cents(el.value)
     } catch (err) {
       el.focus()
       throw err
@@ -508,7 +540,12 @@ function checkIssues() {
   if (result.b[1] < 0) issues.push('期末货币资金为负，请核对期初余额及收付款')
   if (result.b[9] < 0) issues.push('期末存货为负，请核对入库和成本结转')
   if (mode === 'year' && result.lc[standard.end] !== standard.cash(result.y))
-    issues.push('上年现金流量表的期末余额与本年期初现金不符，请补全上年数据')
+    issues.push(
+      book.period.slice(0, 4) === book.start.slice(0, 4) &&
+        (!hasColumn(book.open, 'lc') || !hasColumn(book.open, book.start.endsWith('-01') ? 'b' : 'y'))
+        ? '缺少导入 · 请补齐上年现金流量表和上年末余额或手工填写'
+        : '数据不符 · 上年现金流量表的期末余额与本年期初现金不符，请核对上年数据',
+    )
   return issues
 }
 function statement() {
@@ -581,19 +618,18 @@ function reviewImport(data) {
     if (!err.edit) throw err
     return editReport(data, standard, modal, reviewImport, err)
   }
-  const warnings = [...data.warnings, ...res.notes]
-  const issues = calculate({ ...book, open: res.open, entries: [] }, book.start).issues
-  if (issues.length) warnings.push(...issues)
+  const status = importStatus(res.open)
   const destinations = res.found.map((k) => (k === 'history' ? periodLabel : labels[k] || '同期比较'))
   modal(
     '确认导入期初',
     `
     <div class="spread reviewHeader"><p>来源单位　${esc(res.company || '未识别，请核对文件')}<br>目标账套　${esc(book.name)}<br>数据期间　${esc(periodLabel)} · ${standard.label}</p>
     <button type="button" class="btn light" id="editReport">修改数据</button></div>
-    ${warnings.map((w) => notice(esc(w), true)).join('')}
+    ${statusNotices(status, true)}
+    ${data.warnings.map((w) => notice(esc(w), true)).join('')}
     ${
       res.differences.length
-        ? `<details class="differences"><summary>与已有数据有 ${res.differences.length} 项差异，查看对照</summary>
+        ? `<details class="differences"><summary>数据不符 · 与已有数据有 ${res.differences.length} 项差异，查看对照</summary>
       <ul>${res.differences.map(([k, label, old, v]) => `<li>${esc(k)} · ${esc(label)}　${money(old)} → ${money(v)} 元</li>`).join('')}</ul></details>`
         : ''
     }
@@ -842,9 +878,17 @@ function act(action) {
     case 'saveOpen': {
       readDraft()
       const next = { ...book, open: clone(draft) }
-      const errors = calculate({ ...next, entries: [] }, book.start).issues
-      check(!errors.length, errors.join('；'))
-      update(next, '期初已保存，报表已更新')
+      const { missingCash, mismatches, missing, annual } = importStatus(next.open)
+      check(!mismatches.length, '数据不符 · ' + mismatches.join('；'))
+      check(!missingCash, '缺少导入 · 请先补齐' + missing.join('、') + '或手工填写')
+      update(
+        next,
+        annual.length
+          ? '期初已保存，上年数据不符，请在编制年报前核对'
+          : missing.length
+            ? '已保存现有数据，请继续补齐往期报表'
+            : '期初已保存，报表已更新',
+      )
       dirty = false
       render()
       break

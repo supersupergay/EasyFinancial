@@ -815,6 +815,12 @@ table {
   color: #b36216;
   margin-bottom: 16px;
 }
+.missingReports {
+  margin-bottom: 16px;
+}
+.openingStats .pending {
+  color: #35579c;
+}
 .openingStats {
   gap: 28px;
   flex-wrap: wrap;

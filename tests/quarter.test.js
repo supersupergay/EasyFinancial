@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { calculate, entry, opening, periodData, reports, validateBook, schema, custom } from '../src/model.js'
 import { createBook } from '../src/demo.js'
 import { general } from '../src/general.js'
-import { importPeriods, parseStatements } from '../src/tables.js'
+import { importPeriods, missingReports, parseStatements } from '../src/tables.js'
 
 function example(standard = 'general') {
   const b = createBook('示例甲', '2025-01', standard)
@@ -585,4 +585,63 @@ test('分次导入上年四个单季文件后自动补齐全年数，替换时�
   assert.equal(correction.open.lp[1], 56600)
   assert.ok(correction.differences.some(([, , old, v]) => old === 5000 && v === 5100))
   assert.equal(book.open.lp[1], 56500)
+})
+
+test('按表追溯单季缺口，有累计列时不要求此前季报，期中启用提示月报', () => {
+  const b = example()
+  const parse = (q, sheets, open = opening(), start = '2025-10') =>
+    parseStatements(sheets, start, open, { period: 'quarter' + q }, general).open
+  const third = singleQuarter(b, '09')
+  const open = parse(3, third)
+  const gaps = (data) => missingReports('2025-10', data)
+  assert.deepEqual(gaps(opening()), [])
+  assert.deepEqual(gaps(open), ['2025年二季报（利润表、现金流量表）', '2025年一季报（利润表、现金流量表）'])
+  const withProfit = parse(2, [sheets(b)[1]], open)
+  assert.deepEqual(gaps(withProfit), ['2025年二季报（现金流量表）', '2025年一季报（现金流量表）'])
+  const complete = parse(2, [sheets(b)[2]], withProfit)
+  assert.deepEqual(gaps(complete), [])
+  assert.deepEqual(missingReports('2025-08', parse(2, sheets(b), opening(), '2025-08')), ['2025年7月报'])
+})
+
+for (const id of ['general', 'small']) {
+  test(id + ' 缺少一张表时不报虚假差额，全零列与非零余额冲突时同时提示缺表和数据不符', () => {
+    const book = createBook('示例甲', '2025-07', id)
+    const prior = example(id)
+    const zero = createBook('示例甲', '2025-01', id)
+    zero.period = '2025-06'
+    const parse = (file, open = opening()) =>
+      parseStatements(file, book.start, open, { period: 'quarter2' }, schema(book)).open
+    const [bs, profit, cash] = sheets(prior)
+    for (const [file, name] of [
+      [bs, '现金流量表'],
+      [cash, '资产负债表'],
+    ]) {
+      const open = parse([file])
+      assert.match(missingReports(book.start, open).join(''), new RegExp(name))
+      const result = calculate({ ...book, open })
+      assert.deepEqual(result.openingCheck, { missingCash: true, mismatches: [] })
+      assert.doesNotMatch(result.issues.join(''), /不符|相差/)
+    }
+    const partial = parse([sheets(zero)[2]], parse([bs]))
+    assert.deepEqual(missingReports(book.start, partial), ['2025年二季报（利润表）'])
+    const status = calculate({ ...book, open: partial }).openingCheck
+    assert.equal(status.missingCash, false)
+    assert.match(status.mismatches[0], /1,480.00 元/)
+    const complete = parse([profit, cash], partial)
+    assert.deepEqual(missingReports(book.start, complete), [])
+    assert.deepEqual(calculate({ ...book, open: complete }).issues, [])
+    assert.deepEqual(missingReports(book.start, parse(sheets(zero))), [])
+  })
+}
+
+test('上年四季报只有单季数时列出缺口，补入年报后清除，独立同期比较不要求全年', () => {
+  const b = example()
+  const parse = (file, period, open = opening()) =>
+    parseStatements(file, '2026-01', open, { period }, general).open
+  const gaps = (open) => missingReports('2026-01', open)
+  const compare = parse(sheets(b), 'compare2')
+  assert.deepEqual(gaps(compare), [])
+  const fourth = parse(singleQuarter(b, '12'), 'compare4', compare)
+  assert.deepEqual(gaps(fourth), ['2025年三季报（利润表、现金流量表）'])
+  assert.deepEqual(gaps(parse(sheets({ ...b, period: '2025-12' }, 'year'), 'year', fourth)), [])
 })

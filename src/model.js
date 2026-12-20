@@ -343,6 +343,9 @@ export function combine(k, prior, current, s) {
     ),
   )
 }
+// An imported column contains its detail keys even when every amount is zero.
+export const hasColumn = (open, key) => Object.keys(open[key]).length > 0
+
 // 上月期末用于滚动，年初与本年累计用于比较列，跨年时分别重置。
 export function calculate(book, until = book.period) {
   const { open, start, entries } = book
@@ -374,12 +377,21 @@ export function calculate(book, until = book.period) {
     if (s === small && range(r, 10, 13) > r[9]) issues.push(label + '存货明细超过存货总额')
   }
   balance(b, '期初')
+  let missingCash = false
   if (!start.endsWith('-01')) {
     balance(y, '年初')
-    if (c[begin] !== s.cash(y)) issues.push('上期累计的期初现金与年初数据不符，请核对年初余额及现金口径')
-    if (c[end] !== s.cash(b))
-      issues.push('上期末现金与期初数据相差 ' + money(c[end] - s.cash(b)) + ' 元，请核对现金口径')
+    for (const [key, amount, balance, label] of [
+      ['y', c[begin], s.cash(y), '年初'],
+      ['b', c[end], s.cash(b), '上期末'],
+    ]) {
+      if (amount === balance) continue
+      if (!hasColumn(open, 'c') || !hasColumn(open, key)) missingCash = true
+      else issues.push(label + '现金与资产负债表相差 ' + money(amount - balance) + ' 元，请核对现金口径')
+    }
   }
+  // Keep incomplete cash checks blocking as before, separate from real differences.
+  const openingCheck = { mismatches: issues.slice(), missingCash }
+  if (missingCash) issues.push('缺少导入，请补齐资产负债表和现金流量表或手工填写后再核对')
   for (let m = start; m <= until; m = shift(m, 1)) {
     if (m.endsWith('-01')) {
       if (m !== start) {
@@ -420,8 +432,8 @@ export function calculate(book, until = book.period) {
     })
   }
   balance(b, '期末')
-  if (c[end] !== s.cash(b)) issues.push('期末现金余额与资产负债表的现金口径不符')
-  return { ...history.at(-1), history, issues, standard: s.id, comparisons: open.comparisons }
+  if (!missingCash && c[end] !== s.cash(b)) issues.push('期末现金余额与资产负债表的现金口径不符')
+  return { ...history.at(-1), history, issues, openingCheck, standard: s.id, comparisons: open.comparisons }
 }
 export const quarterNumber = (m) => Math.ceil(Number(m.slice(-2)) / 3)
 export const quarterEnd = (m) => m.slice(0, 5) + pad(quarterNumber(m) * 3)

@@ -20,7 +20,7 @@ export function editReport(data, standard, modal, review, error) {
   modal(
     '修改导入数据',
     `
-    ${error ? `<div class="notice warn" role="alert">${icon('TriangleAlert', 17)}<span>${esc(error.message)}</span></div>` : ''}
+    ${error ? `<div class="notice warn" role="alert">${icon('TriangleAlert', 17)}<span>${error.edit?.mismatch ? '<b>数据不符</b>　' : ''}${esc(error.message)}</span></div>` : ''}
     <div class="editTools">
       <select aria-label="报表金额列" id="editColumn">${columns.map((c, i) => `<option value="${i}" ${c === selected ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}</select>
       <input type="search" placeholder="查找项目" aria-label="查找项目" id="editSearch">
