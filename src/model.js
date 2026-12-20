@@ -286,19 +286,36 @@ export function validateBook(book) {
       )
   }
   for (const e of entries) validateEntry(e, start, standard)
+  function validateReport(type, values, title = '历史报表') {
+    check(Array.isArray(values) && values.length === names[type].length, title + '数据格式无效')
+    check(
+      values.every((v) => Number.isSafeInteger(v) && Math.abs(v) <= LIMIT) &&
+        standard.full(type, values).every((v, i) => v === values[i]),
+      title + '数据不平衡',
+    )
+    if (type === 'b') check(values[standard.assets] === values[standard.total], '历史资产负债表不平衡')
+  }
   for (const [period, data] of Object.entries(open.comparisons || {})) {
     check(/^\d{4}-Q[1-4]$/.test(period), '比较期间无效')
     for (const [k, values] of Object.entries(data)) {
-      const type = k.slice(-1)
-      check(
-        ['p', 'c', 'yp', 'yc'].includes(k) && Array.isArray(values) && values.length === names[type].length,
-        '比较数据格式无效',
-      )
-      check(
-        values.every((v) => Number.isSafeInteger(v) && Math.abs(v) <= LIMIT) &&
-          standard.full(type, values).every((v, i) => v === values[i]),
-        '比较数据不平衡',
-      )
+      check(['p', 'c', 'yp', 'yc'].includes(k), '比较数据格式无效')
+      validateReport(k.slice(-1), values, '比较')
+    }
+  }
+  for (const [period, data] of Object.entries(open.quarters || {})) {
+    check(
+      /^\d{4}-Q[1-3]$/.test(period) &&
+        period.slice(0, 4) === start.slice(0, 4) &&
+        Number(period.at(-1)) * 3 < Number(start.slice(-2)),
+      '历史季报期间无效',
+    )
+    for (const [key, values] of Object.entries(data)) {
+      if (key === 'company') {
+        check(typeof values === 'string', '季报单位无效')
+        continue
+      }
+      check(['b', 'y', 'p', 'yp', 'c', 'yc'].includes(key), '历史季报数据格式无效')
+      validateReport(key === 'y' ? 'b' : key.slice(-1), values)
     }
   }
 }

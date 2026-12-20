@@ -50,7 +50,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.set_input_files('[name=file]',path)
         if action=='uploadForms':
             label=page.inner_text('#reportFileName')
-            assert label==('已选择 '+str(len(path))+' 个文件' if isinstance(path,list) else path.name)
+            assert label==path.name and not page.locator('[name=file]').evaluate('(input)=>input.multiple')
         save()
         page.wait_for_selector('dialog h2:text("确认")')
         save()
@@ -149,7 +149,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         q1=quarterly('2025','03','general1')
         q2=quarterly('2025','06','general2')
         assert '93.45' in page.inner_text('.paper') and '593.45' in page.inner_text('.paper')
-        for file in [*q2,[q1[1],q2[1]]]:
+        for file in q2:
             create('示例甲','2025-07','general')
             upload('uploadForms',file)
             click('saveOpen')
@@ -157,6 +157,17 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             assert data['b']['1']==166000 and data['b']['26']==28000 and data['b']['53']==27000
             assert data['b']['41']==7655 and data['b']['70']==59345
             assert data['p']['1']==62345 and data['c']['34']==0 and data['c']['29']==4000
+        create('示例甲','2025-07','general')
+        upload('uploadForms',q1[1],source='quarter1')
+        click('saveOpen')
+        assert active()['open']['quarters']['2025-Q1']['b'][1]==150000
+        assert not active()['open']['b'].get('1')
+        page.reload()
+        click('nav:2')
+        upload('uploadForms',q2[0],source='quarter2')
+        click('saveOpen')
+        assert active()['open']['p']['1']==62345 and active()['open']['b']['1']==166000
+        assert len(active()['open']['quarters'])==2
         create('示例甲','2026-01','general')
         upload('uploadForms',q2[1],source='compare2')
         click('saveOpen')
@@ -288,9 +299,22 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert page.is_visible('[name=confirmAdjustments]') and active()==before
         click('close')
         annual_profit('-387.49')
-        page.wait_for_selector('dialog #error:not(:empty)')
-        assert '相差 0.01 元' in page.inner_text('#error') and active()==before
-        click('close')
+        page.wait_for_selector('dialog.editReport')
+        assert '相差 0.01 元' in page.inner_text('dialog') and active()==before
+        page.fill('[aria-label^="（一）持续经营净利润"]','-387.50')
+        save()
+        page.wait_for_selector('.review')
+        assert active()==before
+        page.click('#editReport')
+        page.click('#recalculate')
+        save()
+        page.wait_for_selector('.review')
+        assert page.locator('[name=confirmAdjustments]').count()==0
+        save()
+        assert active()==before
+        click('saveOpen')
+        assert active()['open']['lp']['1']==-38750
+        before=active()
         annual_profit('')
         page.wait_for_selector('[name=confirmAdjustments]')
         page.check('[name=confirmAdjustments]')

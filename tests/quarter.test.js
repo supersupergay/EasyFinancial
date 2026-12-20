@@ -467,3 +467,122 @@ test('自动汇总时每张表独立判断累计列，允许前季累计与后�
   second[1][3][3] += 1
   assert.throws(() => parseStatements([...third, ...second], '2025-10', opening(), {}, general), /合计不符/)
 })
+
+test('启用季度前的当年季报完整列出，期中启用额外保留上月', () => {
+  for (const standard of [general, schema(example('small'))]) {
+    for (let m = 1; m <= 12; m++) {
+      const start = '2025-' + String(m).padStart(2, '0')
+      const opts = importPeriods(start, standard)
+      assert.deepEqual(
+        opts.filter(([key]) => key.startsWith('quarter')).map(([key]) => key),
+        ['quarter3', 'quarter2', 'quarter1'].slice(3 - Math.floor((m - 1) / 3)),
+      )
+      assert.equal(
+        opts.some(([, name]) => name.endsWith('月报')),
+        m % 3 !== 1,
+      )
+    }
+  }
+})
+
+function singleQuarter(b, month) {
+  const tables = sheets({ ...b, period: '2025-' + month })
+  for (const rows of tables.slice(1)) {
+    if (b.standard === 'general') {
+      for (const row of rows.slice(2)) row.splice(3)
+      rows[2][1] = '本期金额'
+    } else {
+      rows[2] = rows[2].slice()
+      for (const row of rows.slice(2)) row.splice(2, 1)
+    }
+  }
+  return tables
+}
+for (const standard of ['small', 'general']) {
+  test(standard + ' 三个单季文件单独导入、倒序补录、重复替换均得到同一期初', () => {
+    const b = example(standard),
+      s = schema(b)
+    const tables = [null, ...['03', '06', '09'].map((m) => singleQuarter(b, m))]
+    const parse = (q, open, start = '2025-10') =>
+      parseStatements(tables[q], start, open, { period: 'quarter' + q }, s)
+    for (const order of [
+      [1, 2, 3],
+      [3, 1, 2],
+    ]) {
+      const book = createBook('示例甲', '2025-10', standard)
+      for (const [n, q] of order.entries()) {
+        const old = structuredClone(book.open)
+        const result = parse(q, book.open)
+        assert.deepEqual(book.open, old)
+        if (n < 2) assert.deepEqual(result.open.b, {})
+        book.open = JSON.parse(JSON.stringify(result.open))
+        validateBook(book)
+        assert.deepEqual(calculate(book).issues, [])
+      }
+      assert.equal(book.open.b[1], 153000)
+      assert.equal(book.open.p[1], 56500)
+      assert.equal(book.open.c[1], 55000)
+      assert.equal(book.open.c[s.begin], 0)
+      assert.deepEqual(parse(1, book.open).open, book.open)
+      assert.equal(Object.keys(book.open.quarters).length, 3)
+    }
+    const mid = parse(1, opening(), '2025-08')
+    assert.deepEqual(parse(2, mid.open, '2025-08').open.b, {})
+    assert.throws(() => parse(3, mid.open, '2025-08'), /启用季度/)
+    assert.throws(() => parseStatements(tables[1], '2025-10', opening(), { period: 'quarter2' }, s), /截止/)
+  })
+}
+test('分次导入校验上季末现金、累计数和编制单位，保留历史数据以便修改后重试', () => {
+  const b = example(),
+    first = singleQuarter(b, '03'),
+    second = singleQuarter(b, '06')
+  const parse = (file, q, open) => parseStatements(file, '2025-07', open, { period: 'quarter' + q }, general)
+  const old = parse(first, 1, opening()).open,
+    copy = structuredClone(old)
+  second[2].at(-2)[1] += 1
+  second[2].at(-1)[1] += 1
+  assert.throws(() => parse(second, 2, old), /期初现金.*上季末/)
+  assert.deepEqual(old, copy)
+  const changed = sheets(b)
+  changed[1][3][1] += 1
+  for (const i of [19, 22, 24, 25, 40]) changed[1][i + 2][1] += 1
+  assert.throws(() => parse(changed, 2, old), /按季汇总/)
+  const another = sheets({ ...b, name: '示例乙' })
+  assert.throws(() => parse(another, 2, old), /编制单位不一致/)
+  const corrected = parse(sheets(b), 2, old)
+  assert.equal(corrected.open.b[1], 148000)
+  const invalid = structuredClone(corrected.open)
+  invalid.quarters['2025-Q1'].p[19] += 1
+  assert.throws(
+    () => validateBook({ ...createBook('示例甲', '2025-07', 'general'), open: invalid }),
+    /历史报表/,
+  )
+})
+
+test('分次导入上年四个单季文件后自动补齐全年数，替换时提示原值和新值', () => {
+  const b = example(),
+    book = createBook('示例甲', '2026-01', 'general')
+  const parse = (q, source = b) =>
+    parseStatements(
+      singleQuarter(source, String(q * 3).padStart(2, '0')),
+      book.start,
+      book.open,
+      { period: 'compare' + q },
+      general,
+    )
+  for (const q of [4, 2, 1, 3]) {
+    book.open = parse(q).open
+    validateBook(book)
+    if (q !== 3) assert.deepEqual(book.open.lp, {})
+  }
+  assert.equal(book.open.lp[1], 56500)
+  assert.equal(book.open.lc[1], 55000)
+  assert.equal(book.open.b[1], 153000)
+  assert.deepEqual(parse(3).differences, [])
+  const modified = example()
+  modified.entries.push(entry('赊销商品', '2025-07-01', '', 100, general))
+  const correction = parse(3, modified)
+  assert.equal(correction.open.lp[1], 56600)
+  assert.ok(correction.differences.some(([, , old, v]) => old === 5000 && v === 5100))
+  assert.equal(book.open.lp[1], 56500)
+})

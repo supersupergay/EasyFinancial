@@ -240,7 +240,9 @@ function statementHeader(lines) {
 function companyOf(meta) {
   return meta
     .join('')
-    .match(/编制单位:?(.*?)(?=编制单位:|报送日期|申报日期|打印日期|税款所属期|纳税人识别号|单位:|\d{4}年|$)/)?.[1]
+    .match(
+      /编制单位:?(.*?)(?=编制单位:|报送日期|申报日期|打印日期|税款所属期|纳税人识别号|单位:|\d{4}年|$)/,
+    )?.[1]
 }
 function sameStatement(oldMeta, meta) {
   const first = periodInfo(oldMeta.join('')),
@@ -432,7 +434,7 @@ function checkTotals(s, kind, all, full, blank, context, adjustments) {
     )
   }
 }
-function readColumn(sheet, h, kind, col, s, context, adjustments) {
+function readColumn(sheet, h, kind, col, s, context, adjustments, recalculate = false) {
   const bs = kind === 'b',
     headers = sheet[h].map(clean)
   const right = bs ? headers.findIndex((v, i) => i > 0 && /负债|权益/.test(v)) : 0
@@ -481,6 +483,7 @@ function readColumn(sheet, h, kind, col, s, context, adjustments) {
   const missing = required.find((i) => !seen.has(i))
   check(!missing, '缺少关键项目：' + source[missing])
   const full = s.full(kind, all)
+  if (recalculate) return full
   checkTotals(s, kind, all, full, blank, context, adjustments)
   if (bs) check(full[s.assets] === full[s.total], '资产负债表不平衡')
   return full
@@ -492,16 +495,124 @@ export function importPeriods(start, standard) {
   const month = Number(prior.slice(-2))
   const quarterly = (year, q) => year + '年' + '一二三四'[q - 1] + '季报'
   const options = []
-  if (month !== 12)
-    options.push([
-      'prior',
-      month % 3 === 0 ? quarterly(prior.slice(0, 4), month / 3) : prior.slice(0, 4) + '年' + month + '月报',
-    ])
+  if (month % 3) options.push(['prior', prior.slice(0, 4) + '年' + month + '月报'])
+  for (let q = Math.floor((Number(start.slice(-2)) - 1) / 3); q >= 1; q--)
+    options.push(['quarter' + q, quarterly(oldYear + 1, q)])
   options.push(['year', oldYear + '年报'])
   if (standard === general) {
     for (const q of [4, 3, 2, 1]) options.push(['compare' + q, quarterly(oldYear, q)])
   } else if (month === 12) options.push(['prior', quarterly(oldYear, 4)])
   return options
+}
+// Keep reported quarterly figures separate from derived year-to-date values.
+// A later upload of an earlier quarter must not replace the opening balance.
+function quarterMismatch(kind, message) {
+  const error = Error(message)
+  error.edit = { kind }
+  throw error
+}
+function rollForward(quarters, year, through, standard) {
+  const totals = {}
+  for (const kind of ['p', 'c']) {
+    let total
+    for (let q = 1; q <= through; q++) {
+      const data = quarters[year + '-Q' + q]
+      const single = data?.[kind],
+        reported = data?.['y' + kind]
+      if (single && kind === 'c' && q > 1) {
+        const previous = total || quarters[year + '-Q' + (q - 1)]?.c
+        if (previous && previous[standard.end] !== single[standard.begin])
+          quarterMismatch(
+            kind,
+            '第 ' +
+              q +
+              ' 季度期初现金 ' +
+              money(single[standard.begin]) +
+              ' 元与上季末 ' +
+              money(previous[standard.end]) +
+              ' 元不符，请核对现金流量表。',
+          )
+      }
+      const computed = single && (q === 1 ? single : total && combine(kind, total, single, standard))
+      if (computed && reported) {
+        const id = computed.findIndex((v, i) => v !== reported[i])
+        if (id >= 0)
+          quarterMismatch(
+            kind,
+            '第 ' +
+              q +
+              ' 季度「' +
+              standard.names[kind][id] +
+              '」本年累计为 ' +
+              money(reported[id]) +
+              ' 元，按季汇总为 ' +
+              money(computed[id]) +
+              ' 元，请核对单季和累计列。',
+          )
+      }
+      total = reported || computed
+    }
+    if (total) totals[kind] = total
+  }
+  return totals
+}
+
+function saveQuarter(result, start, q, incoming, company, standard, accept, notes) {
+  const year = start.slice(0, 4),
+    id = year + '-Q' + q
+  const quarters = (result.quarters ??= {})
+  const previous = quarters[id] || {}
+  const through = Math.floor((Number(start.slice(-2)) - 1) / 3)
+  const last = year + '-Q' + through
+  const before = rollForward(quarters, year, through, standard)
+  const original = quarters[last]
+  const wasPending = original && ((original.c && !before.c) || (original.p && !before.p))
+  const next = { ...previous }
+  for (const kind of ['p', 'c']) {
+    if (incoming[kind] || incoming['y' + kind]) {
+      delete next[kind]
+      delete next['y' + kind]
+    }
+  }
+  if (company) {
+    check(
+      Object.values(quarters).every((row) => !row.company || row.company === company),
+      '与已导入季报的编制单位不一致，请核对文件。',
+    )
+    next.company = company
+  }
+  quarters[id] = Object.assign(next, incoming)
+  const totals = rollForward(quarters, year, through, standard)
+  if (Number(start.slice(-2)) !== through * 3 + 1 || !quarters[last]) return
+  const closing = quarters[last]
+  // Defer the closing balance together with incomplete cash flows. This
+  // allows out-of-order imports to be saved without creating a false opening.
+  const pending = (closing.c && !totals.c) || (closing.p && !totals.p)
+  if (pending) {
+    notes.push('已记录单季数。补齐此前季报后，程序将自动汇总并更新期初。')
+    return
+  }
+  for (const key of ['b', 'y']) {
+    if (closing[key] && ((id === last && incoming[key]) || wasPending)) accept(key, 'b', closing[key])
+  }
+  for (const key of ['p', 'c']) {
+    const values = totals[key]
+    if (
+      values &&
+      (wasPending ||
+        (id === last && (incoming[key] || incoming['y' + key])) ||
+        values.some((v, i) => v !== before[key]?.[i]))
+    )
+      accept(key, key, values)
+  }
+}
+
+function statementHeaderIndex(sheet) {
+  return sheet.findIndex(
+    (row) =>
+      ['资产', '项目'].includes(clean(row[0])) &&
+      row.slice(1).some((v) => /金额|余额|发生额|累计数/.test(clean(v))),
+  )
 }
 const labels = { b: '上期末', y: '年初', p: '利润累计', c: '现金流累计', lp: '上年利润', lc: '上年现金流' }
 export function parseStatements(sheets, start, open, source = {}, standard = small) {
@@ -509,25 +620,60 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
   const previousYear = source.period === 'year' || source === true
   const compare = Number(source.period?.match(/^compare([1-4])$/)?.[1])
   const oldYear = Number(start.slice(0, 4)) - 1
-  const target = compare
-    ? oldYear + '-' + pad(compare * 3)
-    : previousYear
-      ? oldYear + '-12'
-      : shift(start, -1)
+  const quarter = Number(source.period?.match(/^quarter([1-3])$/)?.[1])
+  if (source.period?.startsWith('quarter'))
+    check(quarter && quarter * 3 < Number(start.slice(-2)), '只能导入启用季度之前的当年季报')
+  const target = quarter
+    ? start.slice(0, 5) + pad(quarter * 3)
+    : compare
+      ? oldYear + '-' + pad(compare * 3)
+      : previousYear
+        ? oldYear + '-12'
+        : shift(start, -1)
   const found = new Set(),
     companies = new Set(),
     result = structuredClone(open),
     review = [],
     adjustments = []
+  const incoming = {},
+    notes = [],
+    differences = []
+  const priorQuarter = open.quarters?.[target.slice(0, 4) + '-Q' + quarter]
+  function recordQuarter(key, kind, values) {
+    check(!incoming[key], '存在重复的报表')
+    incoming[key] = values
+    const title = {
+      b: '季末余额',
+      y: '年初余额',
+      p: '单季利润',
+      c: '单季现金流',
+      yp: '利润累计',
+      yc: '现金流累计',
+    }[key]
+    recordValues(title, kind, values, priorQuarter?.[key])
+  }
+  function recordValues(title, kind, values, prior, show = true) {
+    for (let i = 1; i < values.length; i++) {
+      const name = standard.names[kind][i]
+      const different = prior && prior[i] !== values[i]
+      if (different) differences.push([title, name, prior[i], values[i]])
+      if (show && (different || values[i] || standard.totals[kind].includes(i)))
+        review.push([title, name, values[i]])
+    }
+  }
   const periods = { p: new Map(), c: new Map() }
   const comparisonKey = (key) => compare && ['p', 'c', 'yp', 'yc'].includes(key)
   function accept(key, kind, values) {
     check(!found.has(key), '存在重复的报表')
     const comparison = comparisonKey(key)
     const title = comparison ? (key.startsWith('y') ? '同期累计' : '同期单季') : labels[key]
-    for (let i = 1; i < values.length; i++)
-      if (values[i] || standard.totals[kind].includes(i))
-        review.push([title, standard.names[kind][i], values[i]])
+    const prior = comparison
+      ? open.comparisons?.[oldYear + '-Q' + compare]?.[key]
+      : Object.values(open[key]).some(Boolean)
+        ? standard.full(kind, open[key])
+        : null
+    const duplicate = incoming[key] === values || incoming['y' + key] === values
+    if (!duplicate || !priorQuarter) recordValues(title, kind, values, prior, !duplicate)
     if (comparison) {
       result.comparisons ??= {}
       const id = oldYear + '-Q' + compare
@@ -543,11 +689,7 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     found.add(key)
   }
   for (const sheet of sheets) {
-    const h = sheet.findIndex(
-      (row) =>
-        ['资产', '项目'].includes(clean(row[0])) &&
-        row.slice(1).some((v) => /金额|余额|发生额|累计数/.test(clean(v))),
-    )
+    const h = statementHeaderIndex(sheet)
     const meta = sheet
       .slice(0, h < 0 ? 5 : h)
       .flat()
@@ -562,6 +704,7 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     check(!(standard === small ? /会企0?\d/ : /会小企/).test(text), '会计制度与账套不一致')
     const info = periodInfo(text)
     const earlierQuarter =
+      !quarter &&
       !compare &&
       Number(target.slice(-2)) % 3 === 0 &&
       info.end < target &&
@@ -574,26 +717,34 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     const company = companyOf(meta)
     if (company) companies.add(company)
     const header = sheet[h].map(clean)
-    const read = (column) =>
-      readColumn(
-        sheet,
-        h,
-        kind,
-        column,
-        standard,
-        info.end + ' ' + name + '「' + header[column] + '」',
-        adjustments,
-      )
+    const read = (column) => {
+      try {
+        return readColumn(
+          sheet,
+          h,
+          kind,
+          column,
+          standard,
+          info.end + ' ' + name + '「' + header[column] + '」',
+          adjustments,
+        )
+      } catch (err) {
+        err.edit = { sheet, col: column, kind }
+        throw err
+      }
+    }
     const col = (regex) => header.findIndex((v) => regex.test(v))
     if (index === 0) {
       if (info.end !== target || (compare && !(jan && compare === 4))) continue
       const last = col(/^期末余额$/)
       check(last > 0, '资产负债表缺少期末余额')
-      accept(previousYear && !jan ? 'y' : 'b', kind, read(last))
+      if (quarter) recordQuarter('b', kind, read(last))
+      else accept(previousYear && !jan ? 'y' : 'b', kind, read(last))
       if (!jan && !previousYear) {
         const first = col(/^(年初|上年年?末)余额$/)
         check(first > 0, '资产负债表缺少年初余额')
-        accept('y', kind, read(first))
+        if (quarter) recordQuarter('y', kind, read(first))
+        else accept('y', kind, read(first))
       }
       continue
     }
@@ -611,6 +762,13 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     const coversYear =
       info.ytd && (!/月/.test(heading) || month === 1) && (!/季/.test(heading) || month === 3)
     const cumulative = populated(ytd) ? ytd : coversYear ? current : -1
+    if (quarter) {
+      check(single || cumulative > 0, '请提供所选季度的单季或本年累计金额')
+      if (single) recordQuarter(kind, kind, read(current))
+      if (cumulative > 0 && (!single || cumulative !== current))
+        recordQuarter('y' + kind, kind, read(cumulative))
+      continue
+    }
     if (compare) {
       check(single || (info.quarter && cumulative > 0), '请选择对应季度的报表，年报和月报不能作为季报导入')
       const value = single ? read(current) : null
@@ -618,7 +776,6 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
       if (cumulative > 0) {
         const total = cumulative === current && value ? value : read(cumulative)
         accept('y' + kind, kind, total)
-        if (jan && compare === 4) accept('l' + kind, kind, total)
       }
       continue
     }
@@ -639,13 +796,7 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     check(last, '请提供截止 ' + target + ' 的' + name)
     const key = previousYear || jan ? 'l' + kind : kind
     if (previousYear && rows.size === 1 && last.single && !last.cumulative && standard === general) {
-      throw Error(
-        '这份' +
-          name +
-          '只有第四季度金额。请选择「' +
-          oldYear +
-          '年四季报」，或在年报中同时导入四个季度的文件。',
-      )
+      throw Error('这份' + name + '只有第四季度金额。请选择「' + oldYear + '年四季报」，或提供完整年报。')
     }
     if (rows.size === 1 && last.cumulative) {
       accept(key, kind, last.cumulative())
@@ -672,24 +823,34 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
         continue
       }
       const value = row.single()
-      if (total && kind === 'c')
-        check(total[standard.end] === value[standard.begin], '第 ' + q + ' 季度的期初现金与上季末不符')
+      if (total && kind === 'c' && total[standard.end] !== value[standard.begin])
+        quarterMismatch(kind, '第 ' + q + ' 季度的期初现金与上季末不符')
       total = total ? combine(kind, total, value, standard) : value
-      if (reported)
-        check(
-          total.every((v, i) => v === reported[i]),
-          '第 ' + q + ' 季度的本年累计与逐季汇总结果不符',
-        )
+      if (reported && total.some((v, i) => v !== reported[i]))
+        quarterMismatch(kind, '第 ' + q + ' 季度的本年累计与逐季汇总结果不符')
     }
     if (!total) {
-      throw Error(
-        name +
-          '未列本年累计金额，缺少第 ' +
-          missing +
-          ' 季度数据。请同时选择从第一季度起的季报，或选择含累计金额的报表。',
-      )
+      throw Error(name + '未列本年累计金额，缺少第 ' + missing + ' 季度数据。请提供含累计金额的报表。')
     }
     accept(key, kind, total)
+  }
+  if (compare && result.comparisons) {
+    // Assemble last year's figures from individual comparison uploads too.
+    const totals = rollForward(result.comparisons, oldYear, 4, standard)
+    if (jan) {
+      for (const k of ['p', 'c']) {
+        if (!totals[k] || (!found.has(k) && !found.has('y' + k))) continue
+        // A later reported cumulative already includes the quarter being imported.
+        const covered = [2, 3, 4].some(
+          (q) => q > compare && result.comparisons[oldYear + '-Q' + q]?.['y' + k],
+        )
+        if (!covered) accept('l' + k, k, totals[k])
+      }
+    }
+  }
+  if (quarter && Object.keys(incoming).length) {
+    saveQuarter(result, start, quarter, incoming, [...companies][0], standard, accept, notes)
+    found.add('history')
   }
   check(found.size, '未找到对应报表，请核对文件类型、报表名称及期间')
   check(companies.size <= 1, '报表的编制单位不一致')
@@ -699,6 +860,57 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     company: [...companies][0],
     target,
     review,
+    notes,
+    differences,
     adjustments: [...new Set(adjustments)],
   }
+}
+
+// Editable cells point at the in-memory copy, never the original file.
+// On a balance sheet the amount columns repeat on the right.
+export function statementColumns(sheets, standard) {
+  const columns = []
+  for (const sheet of sheets) {
+    const h = statementHeaderIndex(sheet)
+    if (h < 0) continue
+    const index = titleOf(sheet.slice(0, h).flat().join(''))
+    if (index < 0) continue
+    const kind = ['b', 'p', 'c'][index]
+    const header = sheet[h].map(clean)
+    const right = index === 0 ? header.findIndex((v, i) => i > 0 && /负债|权益/.test(v)) : 0
+    const names = standard.names[kind]
+    const known = new Map()
+    names.forEach((v, id) => {
+      if (id) known.set(label(v), [...(known.get(label(v)) || []), id])
+    })
+    for (let col = 1; col < (right || header.length); col++) {
+      if (!/余额|金额|发生额|累计|数$/.test(header[col]) || (index > 0 && /^上/.test(header[col]))) continue
+      const cells = [],
+        seen = new Set()
+      for (const row of sheet.slice(h + 1)) {
+        for (const off of right > 0 ? [0, right] : [0]) {
+          const name = clean(row[off]),
+            key = label(name)
+          const id = known.get(key)?.find((n) => !seen.has(n))
+          if (!id && !clean(row[off + col])) continue
+          if (id) seen.add(id)
+          cells.push({ row, off, id, col: off + col, name, subtotal: standard.totals[kind].includes(id) })
+        }
+      }
+      const title = titles[index] + ' · ' + header[col]
+      if (cells.length)
+        columns.push({
+          sheet,
+          col,
+          kind,
+          title,
+          cells,
+          recalculate() {
+            const full = readColumn(sheet, h, kind, col, standard, title, [], true)
+            for (const cell of cells) if (cell.subtotal) cell.row[cell.col] = money(full[cell.id], false)
+          },
+        })
+    }
+  }
+  return columns
 }

@@ -18,10 +18,11 @@ import {
   cents,
   pad,
 } from './model.js'
-import { importPeriods } from './tables.js'
+import { editableCopy, editReport } from './review.js'
+import { importPeriods, parseStatements } from './tables.js'
 import { demo, today, thisMonth, createBook } from './demo.js'
 import { icon, mark, esc, btn, monthLabel, cards, charts, ledger, paper } from './views.js'
-import { download, exportForms, exportRows, importForms, importRows } from './files.js'
+import { download, exportForms, exportRows, readForms, importRows } from './files.js'
 
 const $ = (sel) => document.querySelector(sel)
 const root = $('#app'),
@@ -469,6 +470,7 @@ function initial() {
     heading(btn('uploadForms', '导入往期报表', 'Upload') + btn('saveOpen', '保存期初', 'Save', 'primary')) +
     `<section class="panel block"><div class="row"><h2>启用期间　${monthLabel(book.start)}</h2><span id="draftState" class="muted">${dirty ? '尚未保存' : '单位：元'}</span></div>
     <p class="hint">截止 ${monthLabel(shift(book.start, -1))}。新设企业可保持零余额。请按原表填入总额及其中项。可直接导入往期年报或季报。</p>
+    ${draft.quarters ? '<p class="hint">已载入当年季报　' + Object.keys(draft.quarters).sort().map(esc).join('、') + '</p>' : ''}
     ${draft.comparisons ? '<p class="hint">已载入同期比较数据　' + Object.keys(draft.comparisons).map(esc).join('、') + '</p>' : ''}
     <div id="openSummary">${openSummary()}</div>
     <div class="tabs">${list.map((k) => btn('openTab:' + k, title(k), '', key === k ? 'light' : 'plain')).join('')}</div>
@@ -570,6 +572,51 @@ async function print(forms, toPdf = false) {
     if (await window.saveReportPdf()) toast('PDF 已保存')
   } else window.print()
 }
+function reviewImport(data) {
+  const { period, periodLabel } = data
+  let res
+  try {
+    res = parseStatements(data.sheets, book.start, draft, { period }, standard)
+  } catch (err) {
+    if (!err.edit) throw err
+    return editReport(data, standard, modal, reviewImport, err)
+  }
+  const warnings = [...data.warnings, ...res.notes]
+  const issues = calculate({ ...book, open: res.open, entries: [] }, book.start).issues
+  if (issues.length) warnings.push(...issues)
+  const destinations = res.found.map((k) => (k === 'history' ? periodLabel : labels[k] || '同期比较'))
+  modal(
+    '确认导入期初',
+    `
+    <div class="spread reviewHeader"><p>来源单位　${esc(res.company || '未识别，请核对文件')}<br>目标账套　${esc(book.name)}<br>数据期间　${esc(periodLabel)} · ${standard.label}</p>
+    <button type="button" class="btn light" id="editReport">修改数据</button></div>
+    ${warnings.map((w) => notice(esc(w), true)).join('')}
+    ${
+      res.differences.length
+        ? `<details class="differences"><summary>与已有数据有 ${res.differences.length} 项差异，查看对照</summary>
+      <ul>${res.differences.map(([k, label, old, v]) => `<li>${esc(k)} · ${esc(label)}　${money(old)} → ${money(v)} 元</li>`).join('')}</ul></details>`
+        : ''
+    }
+    ${res.adjustments.length ? notice(`<b>请核对 ${res.adjustments.length} 项拟补列金额</b><ol class="adjustments">${res.adjustments.map((v) => `<li>${esc(v)}</li>`).join('')}</ol>`, true) : ''}
+    <div class="review"><table>${res.review.map(([k, label, v]) => `<tr><td>${esc(k)}</td><td>${esc(label)}</td><td>${money(v)}</td></tr>`).join('')}</table></div>
+    ${notice('将更新' + esc(destinations.join('、')) + '。其余栏目保持不变。')}
+    ${res.adjustments.length ? '<label class="row"><input name="confirmAdjustments" type="checkbox" required>我已核对原表，确认按提示金额补列上述项目</label>' : ''}`,
+    '填入期初',
+    (confirmation) => {
+      check(
+        !res.adjustments.length || confirmation.elements.confirmAdjustments.checked,
+        '请先核对并确认补列金额',
+      )
+      draft = res.open
+      dirty = true
+      openKey = res.found.find((k) => labels[k]) || 'b'
+      dialog.close()
+      render()
+    },
+    'importReview',
+  )
+  $('#editReport').onclick = () => editReport(data, standard, modal, reviewImport)
+}
 function importDialog(kind) {
   const restore = kind === 'restore',
     flow = kind === 'import'
@@ -584,8 +631,8 @@ function importDialog(kind) {
       <label class="reportFiles">
         ${icon('Upload', 24)}
         <strong id="reportFileName">选择报表文件</strong>
-        <span>支持 Excel（.xlsx）和文字版 PDF，可多选</span>
-        <input type="file" name="file" aria-label="选择报表文件" multiple accept=".xlsx,.pdf" required>
+        <span>每次选择一份 Excel（.xlsx）或文字版 PDF</span>
+        <input type="file" name="file" aria-label="选择报表文件" accept=".xlsx,.pdf" required>
       </label>`
   modal(
     restore ? '恢复账套' : flow ? '导入账目流水' : '导入往期报表',
@@ -651,46 +698,18 @@ function importDialog(kind) {
         )
       } else {
         const period = form.elements.source.selectedOptions[0]
-        const res = await importForms(
-          [...form.elements.file.files],
-          book.start,
-          draft,
-          { period: period.value },
-          standard,
-        )
-        modal(
-          '确认导入期初',
-          `<p>来源单位　${esc(res.company || '未识别，请核对文件')}<br>目标账套　${esc(book.name)}<br>数据期间　${esc(period.textContent)} · ${standard.label}</p>
-        ${res.warnings.map((w) => notice(esc(w), true)).join('')}
-        ${res.adjustments.length ? notice(`<b>请核对 ${res.adjustments.length} 项拟补列金额</b><ol class="adjustments">${res.adjustments.map((v) => `<li>${esc(v)}</li>`).join('')}</ol>`, true) : ''}
-        <div class="review"><table>${res.review.map(([k, label, v]) => `<tr><td>${esc(k)}</td><td>${esc(label)}</td><td>${money(v)}</td></tr>`).join('')}</table></div>
-        ${notice('将更新' + res.found.map((k) => labels[k] || '同期比较').join('、') + '。其余栏目保持不变。', true)}
-        ${res.adjustments.length ? '<label class="row"><input name="confirmAdjustments" type="checkbox" required>我已核对原表，确认按提示金额补列上述项目</label>' : ''}`,
-          '填入期初',
-          (confirmation) => {
-            check(
-              !res.adjustments.length || confirmation.elements.confirmAdjustments.checked,
-              '请先核对并确认补列金额',
-            )
-            calculate({ ...book, open: res.open, entries: [] }, book.start)
-            draft = res.open
-            dirty = true
-            openKey = labels[res.found[0]] ? res.found[0] : 'b'
-            dialog.close()
-            render()
-          },
-          res.adjustments.length ? 'importReview' : '',
-        )
+        check(form.elements.file.files.length === 1, '每次只能导入一份报表文件')
+        const fileData = await readForms(file)
+        if (dialog.open && form.isConnected)
+          reviewImport({ ...editableCopy(fileData), period: period.value, periodLabel: period.textContent })
       }
     },
   )
   if (!flow && !restore) {
     const input = dialog.querySelector('[name=file]')
     input.addEventListener('change', () => {
-      const names = Array.from(input.files, (file) => file.name)
       const label = dialog.querySelector('#reportFileName')
-      label.textContent = names.length > 1 ? '已选择 ' + names.length + ' 个文件' : names[0] || '选择报表文件'
-      label.title = names.join('\n')
+      label.textContent = input.files[0]?.name || '选择报表文件'
     })
   }
 }

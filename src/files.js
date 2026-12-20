@@ -1,5 +1,5 @@
 import { extractPdf } from './pdf.js'
-import { parseStatements, pdfTables } from './tables.js'
+import { pdfTables } from './tables.js'
 import { check, money, cents, titles, small, entry, custom, validateEntry, totals } from './model.js'
 
 export function download(data, name, type = 'application/octet-stream') {
@@ -237,15 +237,12 @@ export async function importRows(file, start, standard = small) {
       }
     })
 }
-export async function importForms(file, start, open, source, standard = small) {
-  const files = Array.isArray(file) ? file : [file]
-  check(files.length <= 12, '一次最多导入 12 个文件')
-  const sheets = []
-  const warnings = []
-  for (const f of files) {
-    const skipped = []
-    sheets.push(...(await read(f, { type: 'forms', skipped })))
-    if (skipped.length) warnings.push(f.name + ' 第 ' + skipped.join('、') + ' 页按封面或目录跳过，请核对。')
-  }
-  return { ...parseStatements(sheets, start, open, source, standard), warnings }
+export async function readForms(file) {
+  check(file && !Array.isArray(file) && /\.(xlsx|pdf)$/i.test(file.name), '每次请选择一份 Excel 或 PDF 报表')
+  const skipped = []
+  const sheets = await read(file, { type: 'forms', skipped })
+  const warnings = skipped.length
+    ? [file.name + ' 第 ' + skipped.join('、') + ' 页按封面或目录跳过，请核对。']
+    : []
+  return { sheets, warnings }
 }
