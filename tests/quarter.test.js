@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { calculate, entry, opening, periodData, reports, validateBook, schema, custom } from '../src/model.js'
 import { createBook } from '../src/demo.js'
 import { general } from '../src/general.js'
-import { parseStatements } from '../src/tables.js'
+import { importPeriods, parseStatements } from '../src/tables.js'
 
 function example(standard = 'general') {
   const b = createBook('示例甲', '2025-01', standard)
@@ -153,8 +153,7 @@ test('无累计列时可按季汇总，拒绝漏季、重复和现金不连续',
   }
   const q1 = onlyQuarter('2025-03'),
     q2 = onlyQuarter('2025-06')
-  const parse = (s, chain = true) => parseStatements(s, '2025-07', opening(), { chain }, general)
-  assert.throws(() => parse(q2, false), /累计/)
+  const parse = (s) => parseStatements(s, '2025-07', opening(), { period: 'prior' }, general)
   assert.throws(() => parse(q2), /缺少第 1/)
   const { open } = parse([...q2, ...q1])
   assert.equal(open.p[1], 51500)
@@ -415,4 +414,56 @@ test('小企业现金流量表兼容其他收付的别名并保留行次检查',
   assert.equal(open.lc[6], 1000)
   incoming[1] = 6
   assert.throws(parse, /行次不符/)
+})
+
+test('导入期间直接按账套启用月显示年报、季报和必要的月报', () => {
+  const list = (start, s = general) => importPeriods(start, s).map(([, name]) => name)
+  assert.deepEqual(list('2026-01'), [
+    '2025年报',
+    '2025年四季报',
+    '2025年三季报',
+    '2025年二季报',
+    '2025年一季报',
+  ])
+  assert.equal(list('2026-07')[0], '2026年二季报')
+  assert.equal(list('2026-05')[0], '2026年4月报')
+  assert.deepEqual(list('2026-04', schema(example('small'))), ['2026年一季报', '2025年报'])
+})
+test('上年全年、四季单季和累计自动分栏，年中启用取上年末作年初', () => {
+  const b = { ...example(), period: '2025-12' }
+  const annual = sheets(b, 'year'),
+    q4 = sheets(b)
+  const parse = (tables, period, start = '2026-01', open = opening()) =>
+    parseStatements(tables, start, open, { period }, general)
+  const full = parse(annual, 'year')
+  assert.equal(full.open.b[1], 153000)
+  assert.equal(full.open.lp[1], 56500)
+  assert.equal(full.open.lc[34], 0)
+  const next = parse(annual, 'year', '2026-07', { ...opening(), b: { 1: 1000 } })
+  assert.equal(next.open.b[1], 1000)
+  assert.equal(next.open.y[1], 153000)
+  assert.throws(() => parse(annual, 'compare4'), /季报/)
+  const quarterly = parse(q4, 'compare4')
+  assert.equal(quarterly.open.comparisons['2025-Q4'].p[1], 0)
+  assert.equal(quarterly.open.comparisons['2025-Q4'].yp[1], 56500)
+  assert.equal(quarterly.open.lp[1], 56500)
+  assert.equal(quarterly.open.b[1], 153000)
+  assert.deepEqual(quarterly.found, ['b', 'compare', 'lp', 'lc'])
+  for (const table of q4.slice(1)) for (const row of table.slice(2)) row.splice(3)
+  const prior = parse(q4, 'compare4', '2026-01', full.open)
+  assert.deepEqual(prior.open.lp, full.open.lp)
+  assert.throws(() => parse(q4, 'year'), /2025年四季报/)
+})
+test('自动汇总时每张表独立判断累计列，允许前季累计与后季发生额衔接', () => {
+  const b = example()
+  const second = sheets(b)
+  const third = sheets({ ...b, period: '2025-09' })
+  for (const row of third[2].slice(3)) row[3] = ''
+  const parsed = parseStatements([...third, ...second], '2025-10', opening(), { period: 'prior' }, general)
+  assert.equal(parsed.open.p[1], 56500)
+  assert.equal(parsed.open.c[1], 55000)
+  assert.equal(parsed.open.c[34], 0)
+  assert.equal(parsed.open.b[1], 153000)
+  second[1][3][3] += 1
+  assert.throws(() => parseStatements([...third, ...second], '2025-10', opening(), {}, general), /合计不符/)
 })

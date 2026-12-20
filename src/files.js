@@ -244,7 +244,7 @@ export async function importForms(file, start, open, source, standard = small) {
   const warnings = []
   for (const f of files) {
     const skipped = []
-    sheets.push(...(await read(f, { type: 'forms', skipped, balanceOnly: source?.balanceOnly })))
+    sheets.push(...(await read(f, { type: 'forms', skipped })))
     if (skipped.length) warnings.push(f.name + ' 第 ' + skipped.join('、') + ' 页按封面或目录跳过，请核对。')
   }
   return { ...parseStatements(sheets, start, open, source, standard), warnings }

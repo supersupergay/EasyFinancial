@@ -1465,6 +1465,34 @@ input[name='amount'] {
   padding: 3px 8px;
   border-radius: 5px;
 }
+.stack .reportFiles {
+  position: relative;
+  align-items: center;
+  padding: 26px 14px;
+  border: 1px dashed #a7bce6;
+  border-radius: 10px;
+  background: #f7faff;
+  color: #60728f;
+  text-align: center;
+}
+.reportFiles:hover, .reportFiles:focus-within {
+  background: #edf4ff;
+  border-color: var(--blue);
+}
+.reportFiles svg, .reportFiles strong {
+  color: var(--blue);
+}
+.reportFiles strong {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.reportFiles input[type='file'] {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
 dialog.importReview {
   width: min(730px, 94vw);
 }

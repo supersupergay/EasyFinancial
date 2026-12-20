@@ -36,13 +36,13 @@ test('会企报表跨行表头、所属期、报送日和上期金额分别处�
   assert.throws(() => parse([quarterly[3]]), /未列本年累计/)
   const comparison = parse([quarterly[3]], { period: 'compare4' })
   assert.equal(comparison.open.comparisons['2025-Q4'].p[1], -500)
-  const annual = parse(quarterly, { chain: true })
+  const annual = parse(quarterly, { period: 'year' })
   assert.equal(annual.open.lp[1], 5501)
   assert.equal(annual.company, '示例甲')
   assert.equal(annual.target, '2025-12')
-  assert.throws(() => parse(quarterly.slice(1), { chain: true }), /缺少第 1/)
+  assert.throws(() => parse(quarterly.slice(1), { period: 'year' }), /缺少第 1/)
   assert.throws(
-    () => parse([...quarterly.slice(0, 3), ...pdfTables([profit(4, '0', '示例乙')])], { chain: true }),
+    () => parse([...quarterly.slice(0, 3), ...pdfTables([profit(4, '0', '示例乙')])], { period: 'year' }),
     /编制单位不一致/,
   )
 })

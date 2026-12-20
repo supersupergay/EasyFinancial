@@ -2,7 +2,6 @@ import {
   schema,
   quarterLabel,
   quarterAvailable,
-  quarterNumber,
   periodData,
   calculate,
   check,
@@ -19,6 +18,7 @@ import {
   cents,
   pad,
 } from './model.js'
+import { importPeriods } from './tables.js'
 import { demo, today, thisMonth, createBook } from './demo.js'
 import { icon, mark, esc, btn, monthLabel, cards, charts, ledger, paper } from './views.js'
 import { download, exportForms, exportRows, importForms, importRows } from './files.js'
@@ -468,7 +468,7 @@ function initial() {
   return (
     heading(btn('uploadForms', '导入往期报表', 'Upload') + btn('saveOpen', '保存期初', 'Save', 'primary')) +
     `<section class="panel block"><div class="row"><h2>启用期间　${monthLabel(book.start)}</h2><span id="draftState" class="muted">${dirty ? '尚未保存' : '单位：元'}</span></div>
-    <p class="hint">截止 ${monthLabel(shift(book.start, -1))}。新设企业可保持零余额。请按原表填入总额及其中项。支持导入上月或上季的 Excel 和文字版 PDF。</p>
+    <p class="hint">截止 ${monthLabel(shift(book.start, -1))}。新设企业可保持零余额。请按原表填入总额及其中项。可直接导入往期年报或季报。</p>
     ${draft.comparisons ? '<p class="hint">已载入同期比较数据　' + Object.keys(draft.comparisons).map(esc).join('、') + '</p>' : ''}
     <div id="openSummary">${openSummary()}</div>
     <div class="tabs">${list.map((k) => btn('openTab:' + k, title(k), '', key === k ? 'light' : 'plain')).join('')}</div>
@@ -573,20 +573,23 @@ async function print(forms, toPdf = false) {
 function importDialog(kind) {
   const restore = kind === 'restore',
     flow = kind === 'import'
-  const jan = book.start.endsWith('-01')
-  const prior = shift(book.start, -1)
-  const note = flow
-    ? '按模板填写日期、业务类别、摘要和金额。普通类别的借贷科目和现金流量行次可以留空。支持 XLSX、UTF-8 CSV 和同列序的文字版 PDF。'
-    : restore
-      ? '备份将恢复为独立账套，当前账套不会被覆盖。'
-      : '支持多选 XLSX 和文字版 PDF，单位为元。默认取季末余额与本年累计数。若只有单季数，请选「逐季汇总」，并从第一季度起连续选择文件。扫描件请先转为文字版。'
-  const accept = restore ? '.json' : flow ? '.xlsx,.csv,.pdf' : '.xlsx,.pdf'
+  const periods = importPeriods(book.start, standard)
+  const content = restore
+    ? '<p>备份将恢复为独立账套，当前账套不会被覆盖。</p><input type="file" name="file" accept=".json" required>'
+    : flow
+      ? `<p>按模板填写日期、业务类别、摘要和金额。普通类别的借贷科目和现金流量行次可以留空。支持 XLSX、UTF-8 CSV 和同列序的文字版 PDF。</p>
+      ${btn('template', '下载流水模板', 'Download', 'light')}
+      <input type="file" name="file" accept=".xlsx,.csv,.pdf" required>`
+      : `${field('数据期间', `<select name="source">${periods.map(([key, label]) => option(key, label)).join('')}</select>`)}
+      <label class="reportFiles">
+        ${icon('Upload', 24)}
+        <strong id="reportFileName">选择报表文件</strong>
+        <span>支持 Excel（.xlsx）和文字版 PDF，可多选</span>
+        <input type="file" name="file" aria-label="选择报表文件" multiple accept=".xlsx,.pdf" required>
+      </label>`
   modal(
     restore ? '恢复账套' : flow ? '导入账目流水' : '导入往期报表',
-    `<div class="stack"><p>${note}</p>
-  ${flow ? btn('template', '下载流水模板', 'Download', 'light') : restore ? '' : field('数据期间', `<select name="source"><option value="prior">${monthLabel(prior)} · 上期${+prior.slice(-2) % 3 === 0 ? '（含第' + quarterNumber(prior) + '季度）' : ''}</option>${jan ? '' : '<option value="year">上年全年 · 利润表及现金流量表</option>'}${standard.id === 'general' ? [1, 2, 3, 4].map((q) => option('compare' + q, +book.start.slice(0, 4) - 1 + ' 年第 ' + q + ' 季度 · 同期比较')).join('') : ''}</select>`)}
-  ${!restore && !flow ? field('导入范围与取数方式', '<select name="basis"><option value="auto">自动 · 读取本年累计</option><option value="chain">逐季汇总 · 从第一季度开始</option><option value="ytd">确认「本期金额」为年初至期末累计数</option><option value="balance">仅导入资产负债表 · 保留原利润和现金流数据</option></select>') : ''}
-  <input type="file" name="file" ${!flow && !restore ? 'multiple' : ''} accept="${accept}" required></div>`,
+    `<div class="stack">${content}</div>`,
     '读取并核对',
     async (form) => {
       const file = form.elements.file.files[0]
@@ -647,27 +650,21 @@ function importDialog(kind) {
           },
         )
       } else {
+        const period = form.elements.source.selectedOptions[0]
         const res = await importForms(
           [...form.elements.file.files],
           book.start,
           draft,
-          {
-            period: form.elements.source.value,
-            ytd: form.elements.basis.value === 'ytd',
-            balanceOnly: form.elements.basis.value === 'balance',
-            chain: form.elements.basis.value === 'chain',
-          },
+          { period: period.value },
           standard,
         )
         modal(
           '确认导入期初',
-          `<p>来源单位　${esc(res.company || '未识别，请核对文件')}<br>目标账套　${esc(book.name)}<br>报表期间　${esc(res.target)} · ${standard.label}</p>
+          `<p>来源单位　${esc(res.company || '未识别，请核对文件')}<br>目标账套　${esc(book.name)}<br>数据期间　${esc(period.textContent)} · ${standard.label}</p>
         ${res.warnings.map((w) => notice(esc(w), true)).join('')}
-        ${form.elements.basis.value === 'balance' ? notice('仅导入资产负债表，利润和现金流量数据保持不变。') : ''}
-        ${form.elements.basis.value === 'ytd' ? notice('已按年初至期末累计数读取，请核实原表「本期金额」未使用单季口径。', true) : ''}
         ${res.adjustments.length ? notice(`<b>请核对 ${res.adjustments.length} 项拟补列金额</b><ol class="adjustments">${res.adjustments.map((v) => `<li>${esc(v)}</li>`).join('')}</ol>`, true) : ''}
         <div class="review"><table>${res.review.map(([k, label, v]) => `<tr><td>${esc(k)}</td><td>${esc(label)}</td><td>${money(v)}</td></tr>`).join('')}</table></div>
-        ${notice('将替换以下栏目中的待保存数据：' + res.found.map((k) => labels[k] || '同期比较').join('、') + '。其余栏目保持不变。', true)}
+        ${notice('将更新' + res.found.map((k) => labels[k] || '同期比较').join('、') + '。其余栏目保持不变。', true)}
         ${res.adjustments.length ? '<label class="row"><input name="confirmAdjustments" type="checkbox" required>我已核对原表，确认按提示金额补列上述项目</label>' : ''}`,
           '填入期初',
           (confirmation) => {
@@ -687,6 +684,15 @@ function importDialog(kind) {
       }
     },
   )
+  if (!flow && !restore) {
+    const input = dialog.querySelector('[name=file]')
+    input.addEventListener('change', () => {
+      const names = Array.from(input.files, (file) => file.name)
+      const label = dialog.querySelector('#reportFileName')
+      label.textContent = names.length > 1 ? '已选择 ' + names.length + ' 个文件' : names[0] || '选择报表文件'
+      label.title = names.join('\n')
+    })
+  }
 }
 function render() {
   standard = schema(book)

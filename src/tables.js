@@ -286,10 +286,6 @@ export function pdfTables(pages, options = {}) {
         .flatMap((l) => l.parts.map((p) => clean(p.t)))
       const text = meta.join('')
       const title = titleOf(text)
-      if (options.balanceOnly && title > 0) {
-        previous = undefined
-        continue
-      }
       if (
         options.type !== 'ledger' &&
         !header &&
@@ -346,12 +342,7 @@ export function pdfTables(pages, options = {}) {
       throw Error('第 ' + (index + 1) + ' 页 · ' + err.message)
     }
   }
-  check(
-    sheets.length,
-    options.balanceOnly
-      ? '未找到资产负债表，请检查文件或调整导入范围'
-      : '未找到财务报表或流水，请选择包含明细和金额列的文件',
-  )
+  check(sheets.length, '未找到财务报表或流水，请选择包含明细和金额列的文件')
   return sheets
 }
 function periodInfo(text) {
@@ -494,6 +485,24 @@ function readColumn(sheet, h, kind, col, s, context, adjustments) {
   if (bs) check(full[s.assets] === full[s.total], '资产负债表不平衡')
   return full
 }
+// Only show sources that have a destination in the opening balances or comparatives.
+export function importPeriods(start, standard) {
+  const prior = shift(start, -1)
+  const oldYear = Number(start.slice(0, 4)) - 1
+  const month = Number(prior.slice(-2))
+  const quarterly = (year, q) => year + '年' + '一二三四'[q - 1] + '季报'
+  const options = []
+  if (month !== 12)
+    options.push([
+      'prior',
+      month % 3 === 0 ? quarterly(prior.slice(0, 4), month / 3) : prior.slice(0, 4) + '年' + month + '月报',
+    ])
+  options.push(['year', oldYear + '年报'])
+  if (standard === general) {
+    for (const q of [4, 3, 2, 1]) options.push(['compare' + q, quarterly(oldYear, q)])
+  } else if (month === 12) options.push(['prior', quarterly(oldYear, 4)])
+  return options
+}
 const labels = { b: '上期末', y: '年初', p: '利润累计', c: '现金流累计', lp: '上年利润', lc: '上年现金流' }
 export function parseStatements(sheets, start, open, source = {}, standard = small) {
   const jan = start.endsWith('-01')
@@ -510,14 +519,16 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     result = structuredClone(open),
     review = [],
     adjustments = []
-  const quarters = { p: new Map(), c: new Map() }
+  const periods = { p: new Map(), c: new Map() }
+  const comparisonKey = (key) => compare && ['p', 'c', 'yp', 'yc'].includes(key)
   function accept(key, kind, values) {
     check(!found.has(key), '存在重复的报表')
-    const title = compare ? (key.startsWith('y') ? '同期累计' : '同期单季') : labels[key]
+    const comparison = comparisonKey(key)
+    const title = comparison ? (key.startsWith('y') ? '同期累计' : '同期单季') : labels[key]
     for (let i = 1; i < values.length; i++)
       if (values[i] || standard.totals[kind].includes(i))
         review.push([title, standard.names[kind][i], values[i]])
-    if (compare) {
+    if (comparison) {
       result.comparisons ??= {}
       const id = oldYear + '-Q' + compare
       result.comparisons[id] ??= {}
@@ -531,8 +542,6 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
       )
     found.add(key)
   }
-  if (source.balanceOnly) check(!compare && !previousYear, '仅导入资产负债表时，数据期间请选择「上期」')
-  if (source.chain) check(!compare && +target.slice(-2) % 3 === 0, '逐季汇总仅用于季末或年末的累计数据')
   for (const sheet of sheets) {
     const h = sheet.findIndex(
       (row) =>
@@ -545,18 +554,21 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
       .map(clean)
     const text = meta.join(' ')
     const index = titleOf(text)
-    if (index < 0 || (source.balanceOnly && index !== 0) || ((previousYear || compare) && index === 0))
-      continue
+    if (index < 0) continue
     const kind = ['b', 'p', 'c'][index],
       name = titles[index]
     check(h >= 0, name + ' 未识别到表头')
     check(!/万元|千元|百万元|亿元|美元|港元/.test(text), '请转换为人民币元后再导入')
     check(!(standard === small ? /会企0?\d/ : /会小企/).test(text), '会计制度与账套不一致')
     const info = periodInfo(text)
-    if (source.chain && info.end < target && info.end.slice(0, 4) === target.slice(0, 4) && !index) continue
+    const earlierQuarter =
+      !compare &&
+      Number(target.slice(-2)) % 3 === 0 &&
+      info.end < target &&
+      info.end.slice(0, 4) === target.slice(0, 4) &&
+      Number(info.end.slice(-2)) % 3 === 0
     check(
-      info.end === target ||
-        (source.chain && info.end < target && info.end.slice(0, 4) === target.slice(0, 4)),
+      info.end === target || earlierQuarter,
       '请提供截止 ' + target + ' 的' + name + '，实际识别为 ' + (info.end || '期间不明'),
     )
     const company = companyOf(meta)
@@ -573,73 +585,117 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
         adjustments,
       )
     const col = (regex) => header.findIndex((v) => regex.test(v))
-    const current = col(/^本(?:期|季度|季|月|年)(?:金额|发生额|数)$/)
-    let ytd = col(/^本年(?:年初至报告期末|累计)(?:金额|发生额|数)?$/)
-    if (index && source.chain) {
-      const q = Number(info.end.slice(-2)) / 3
-      check(
-        Number.isInteger(q) &&
-          !info.annual &&
-          (info.quarter || header[current]?.includes('季')) &&
-          current > 0,
-        '逐季汇总需要明确标有季度的单季发生额',
-      )
-      check(!quarters[kind].has(q), name + ' 第 ' + q + ' 季度重复')
-      const value = read(current)
-      quarters[kind].set(q, { value, reported: ytd > 0 ? read(ytd) : null })
+    if (index === 0) {
+      if (info.end !== target || (compare && !(jan && compare === 4))) continue
+      const last = col(/^期末余额$/)
+      check(last > 0, '资产负债表缺少期末余额')
+      accept(previousYear && !jan ? 'y' : 'b', kind, read(last))
+      if (!jan && !previousYear) {
+        const first = col(/^(年初|上年年?末)余额$/)
+        check(first > 0, '资产负债表缺少年初余额')
+        accept('y', kind, read(first))
+      }
       continue
     }
-    if (ytd < 0 && (info.ytd || (source.ytd && header[current] === '本期金额'))) ytd = current
-    const columns = index
-      ? [[previousYear || jan ? 'l' + kind : kind, ytd]]
-      : [['b', col(/^期末余额$/)], ...(jan ? [] : [['y', col(/^(年初|上年年?末)余额$/)]])]
+    const current = col(/^本(?:期|季度|季|月|年)(?:金额|发生额|数)$/)
+    const ytd = col(/^本年(?:年初至报告期末|累计)(?:金额|发生额|数)?$/)
+    const heading = header[current] || ''
+    const month = Number(info.end.slice(-2))
+    const populated = (column) => column > 0 && sheet.slice(h + 1).some((row) => clean(row[column]) !== '')
+    const single =
+      month % 3 === 0 &&
+      !info.annual &&
+      populated(current) &&
+      (/季/.test(heading) || (info.quarter && /^本期/.test(heading)))
+    // A quarterly or monthly column is cumulative only in the first quarter or month.
+    const coversYear =
+      info.ytd && (!/月/.test(heading) || month === 1) && (!/季/.test(heading) || month === 3)
+    const cumulative = populated(ytd) ? ytd : coversYear ? current : -1
     if (compare) {
-      check(
-        info.quarter || header[current]?.includes('季'),
-        '请提供相应季度的发生额，不能将年度或月度数作为季报',
-      )
-      check(current > 0 && !source.ytd, '缺少单季发生额')
-      columns.splice(0, 1, [kind, current])
-      if (ytd > 0) columns.push(['y' + kind, ytd])
+      check(single || (info.quarter && cumulative > 0), '请选择对应季度的报表，年报和月报不能作为季报导入')
+      const value = single ? read(current) : null
+      if (value) accept(kind, kind, value)
+      if (cumulative > 0) {
+        const total = cumulative === current && value ? value : read(cumulative)
+        accept('y' + kind, kind, total)
+        if (jan && compare === 4) accept('l' + kind, kind, total)
+      }
+      continue
     }
-    for (const [key, column] of columns) {
-      check(
-        column > 0,
-        index
-          ? name +
-              '未列本年累计金额。若「本期金额」为单季数，请从第一季度起逐季汇总。若已是累计数，请确认取数方式。也可仅导入资产负债表。'
-          : name + '缺少期末或年初余额',
-      )
-      accept(key, kind, read(column))
-    }
+    check(info.end === target || single || (month % 3 === 0 && cumulative > 0), '请提供同一年度的季报')
+    const rows = periods[kind]
+    check(!rows.has(month), name + ' ' + info.end + ' 重复，请只选择一份')
+    rows.set(month, {
+      single: single ? () => read(current) : null,
+      cumulative: cumulative > 0 ? () => read(cumulative) : null,
+    })
   }
   for (const kind of ['p', 'c']) {
-    if (!quarters[kind].size) continue
-    let total
-    for (let q = 1; q <= Number(target.slice(-2)) / 3; q++) {
-      const row = quarters[kind].get(q)
-      check(row, '缺少第 ' + q + ' 季度的' + titles[kind === 'p' ? 1 : 2])
+    const rows = periods[kind]
+    if (!rows.size) continue
+    const name = titles[kind === 'p' ? 1 : 2]
+    const end = Number(target.slice(-2))
+    const last = rows.get(end)
+    check(last, '请提供截止 ' + target + ' 的' + name)
+    const key = previousYear || jan ? 'l' + kind : kind
+    if (previousYear && rows.size === 1 && last.single && !last.cumulative && standard === general) {
+      throw Error(
+        '这份' +
+          name +
+          '只有第四季度金额。请选择「' +
+          oldYear +
+          '年四季报」，或在年报中同时导入四个季度的文件。',
+      )
+    }
+    if (rows.size === 1 && last.cumulative) {
+      accept(key, kind, last.cumulative())
+      continue
+    }
+    check(
+      end % 3 === 0 && (last.single || last.cumulative),
+      name + '缺少年初至期末累计数，请选择含累计列的报表',
+    )
+    // An explicit cumulative column can bridge earlier missing quarters.
+    // A single-quarter column can extend only a continuous series.
+    let total, missing
+    for (let q = 1; q <= end / 3; q++) {
+      const row = rows.get(q * 3)
+      if (!row) {
+        missing ??= q
+        total = undefined
+        continue
+      }
+      const reported = row.cumulative?.()
+      if (!row.single || (q > 1 && !total)) {
+        total = reported
+        if (reported) missing = undefined
+        continue
+      }
+      const value = row.single()
       if (total && kind === 'c')
-        check(total[standard.end] === row.value[standard.begin], '第 ' + q + ' 季度的期初现金与上季末不符')
-      total = total ? combine(kind, total, row.value, standard) : row.value
-      if (row.reported)
+        check(total[standard.end] === value[standard.begin], '第 ' + q + ' 季度的期初现金与上季末不符')
+      total = total ? combine(kind, total, value, standard) : value
+      if (reported)
         check(
-          total.every((v, i) => v === row.reported[i]),
+          total.every((v, i) => v === reported[i]),
           '第 ' + q + ' 季度的本年累计与逐季汇总结果不符',
         )
     }
-    accept(previousYear || jan ? 'l' + kind : kind, kind, total)
+    if (!total) {
+      throw Error(
+        name +
+          '未列本年累计金额，缺少第 ' +
+          missing +
+          ' 季度数据。请同时选择从第一季度起的季报，或选择含累计金额的报表。',
+      )
+    }
+    accept(key, kind, total)
   }
-  check(
-    found.size,
-    source.balanceOnly
-      ? '未找到资产负债表，请检查文件或调整导入范围'
-      : '未找到对应报表，请核对文件类型、报表名称及期间',
-  )
+  check(found.size, '未找到对应报表，请核对文件类型、报表名称及期间')
   check(companies.size <= 1, '报表的编制单位不一致')
   return {
     open: result,
-    found: compare ? ['compare'] : [...found],
+    found: [...new Set([...found].map((key) => (comparisonKey(key) ? 'compare' : key)))],
     company: [...companies][0],
     target,
     review,

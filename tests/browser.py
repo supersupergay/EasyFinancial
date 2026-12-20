@@ -41,12 +41,16 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.select_option("[name=standard]",standard)
         page.fill('[name=start]',month)
         save()
-    def upload(action,path,source="prior",basis="auto"):
+    def upload(action,path,source=None):
         click(action)
         if action=='uploadForms':
-            page.select_option('[name=source]',source)
-            page.select_option('[name=basis]',basis)
+            assert page.locator('dialog select').count()==1
+            if source:
+                page.select_option('[name=source]',source)
         page.set_input_files('[name=file]',path)
+        if action=='uploadForms':
+            label=page.inner_text('#reportFileName')
+            assert label==('已选择 '+str(len(path))+' 个文件' if isinstance(path,list) else path.name)
         save()
         page.wait_for_selector('dialog h2:text("确认")')
         save()
@@ -147,7 +151,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert '93.45' in page.inner_text('.paper') and '593.45' in page.inner_text('.paper')
         for file in [*q2,[q1[1],q2[1]]]:
             create('示例甲','2025-07','general')
-            upload('uploadForms',file,basis='chain' if type(file)==list else 'auto')
+            upload('uploadForms',file)
             click('saveOpen')
             data=active()['open']
             assert data['b']['1']==166000 and data['b']['26']==28000 and data['b']['53']==27000
@@ -235,16 +239,25 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.set_input_files('[name=file]',tax_file)
         page.click('dialog [type=submit]')
         page.wait_for_selector('dialog #error:not(:empty)')
-        assert '累计金额' in page.inner_text('#error'),page.inner_text('#error')
+        assert '2025年四季报' in page.inner_text('#error'),page.inner_text('#error')
         assert active()==before
-        page.select_option('[name=basis]','balance')
+        assert page.locator('dialog select').count()==1
+        assert page.locator('[name=source] option').all_text_contents()==['2025年报','2025年四季报','2025年三季报','2025年二季报','2025年一季报']
+        page.select_option('[name=source]',label='2025年四季报')
         save()
         page.wait_for_selector('.review')
         assert '来源单位　示例甲' in page.inner_text('dialog') and '报送日期' not in page.inner_text('dialog')
         save()
         click('saveOpen')
         assert active()['open']['b']['1']==123456 and active()['open']['lp']==before['open']['lp']
-        upload('uploadForms',tax_file,basis='ytd')
+        quarter=active()['open']['comparisons']['2025-Q4']
+        assert quarter['p'][1]==23456 and quarter['c'][34]==100000
+        assert quarter['c'][3]==4056 and quarter['c'][8]==600
+        assert 'yp' not in quarter and 'yc' not in quarter
+        sample.set_content(sample.content().replace('2025-10-01','2025-01-01'))
+        annual_file=Path(tmp)/'annual-all.pdf'
+        sample.pdf(path=annual_file,format='A4')
+        upload('uploadForms',annual_file)
         click('saveOpen')
         assert active()['open']['lp']['1']==23456 and active()['open']['lc']['34']==100000
         assert active()['open']['lc']['3']==4056 and active()['open']['lc']['8']==600
@@ -292,7 +305,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert page.evaluate('document.documentElement.scrollWidth')<=390
         assert not errors,errors
         assert not [u for u in requests if not u.startswith('blob:') and u!=url],requests
-        print('通过：上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、仅导入资产负债表、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
+        print('通过：单一期间选择、年报与四季报分开取数、上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、季末余额与同期比较、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
     except Exception:
         print(errors, page.locator('body').inner_text()[-400:])
         raise
