@@ -665,10 +665,16 @@ function importDialog(kind) {
         ${res.warnings.map((w) => notice(esc(w), true)).join('')}
         ${form.elements.basis.value === 'balance' ? notice('仅导入资产负债表，利润和现金流量数据保持不变。') : ''}
         ${form.elements.basis.value === 'ytd' ? notice('已按年初至期末累计数读取，请核实原表「本期金额」未使用单季口径。', true) : ''}
+        ${res.adjustments.length ? notice(`<b>请核对 ${res.adjustments.length} 项拟补列金额</b><ol class="adjustments">${res.adjustments.map((v) => `<li>${esc(v)}</li>`).join('')}</ol>`, true) : ''}
         <div class="review"><table>${res.review.map(([k, label, v]) => `<tr><td>${esc(k)}</td><td>${esc(label)}</td><td>${money(v)}</td></tr>`).join('')}</table></div>
-        ${notice('将替换以下栏目中的待保存数据：' + res.found.map((k) => labels[k] || '同期比较').join('、') + '。其余栏目保持不变。', true)}`,
+        ${notice('将替换以下栏目中的待保存数据：' + res.found.map((k) => labels[k] || '同期比较').join('、') + '。其余栏目保持不变。', true)}
+        ${res.adjustments.length ? '<label class="row"><input name="confirmAdjustments" type="checkbox" required>我已核对原表，确认按提示金额补列上述项目</label>' : ''}`,
           '填入期初',
-          () => {
+          (confirmation) => {
+            check(
+              !res.adjustments.length || confirmation.elements.confirmAdjustments.checked,
+              '请先核对并确认补列金额',
+            )
             calculate({ ...book, open: res.open, entries: [] }, book.start)
             draft = res.open
             dirty = true
@@ -676,6 +682,7 @@ function importDialog(kind) {
             dialog.close()
             render()
           },
+          res.adjustments.length ? 'importReview' : '',
         )
       }
     },

@@ -212,6 +212,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             ['资产总计','1,234.56','1,000.00','负债和所有者权益（或股东权益）总计','1,234.56','1,000.00'],
         ])
         profit = tax_rows([[k,'234.56',0] for k in ['一、营业收入','二、营业利润','三、利润总额','四、净利润']])
+        profit += tax_rows([['（一）持续经营净利润','234.56',0],['（二）终止经营净利润',0,0]])
         cash = tax_rows([[k,v,0] for k,v in [
             ('销售商品、提供劳务收到的现金','234.56'),('经营活动产生的现金流量净额','234.56'),
             ('投资活动产生的现金流量净额',0),('筹资活动产生的现金流量净额',0),
@@ -245,13 +246,51 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         upload('uploadForms',tax_file,basis='ytd')
         click('saveOpen')
         assert active()['open']['lp']['1']==23456 and active()['open']['lc']['34']==100000
+        # Real PDF import of an annual loss. Prior-year figures must stay in the other column.
+        annual=Path(tmp)/'annual.pdf'
+        def annual_profit(continuing):
+            rows=tax_rows([[name,'(387.50)','1,125.87'] for name in
+                ['一、营业收入','二、营业利润','三、利润总额','四、净利润']]+[
+                ['（一）持续经营净利润（净亏损以“-”号填列）',continuing,'1,125.87'],
+                ['（二）终止经营净利润（净亏损以“-”号填列）','0.00','0.00'],
+                ['六、综合收益总额','0.00','1,125.87']])
+            sample.set_content('<html lang="zh-CN"><style>table{table-layout:fixed;width:100%;font-size:13px}td{text-align:right}td:first-child{text-align:left}</style>'+
+                tax_page('利润表',2,flow_header,rows).replace('2025-10-01','2025-01-01')+'</html>')
+            sample.pdf(path=annual,format='A4')
+            click('uploadForms')
+            page.select_option('[name=source]','year')
+            page.set_input_files('[name=file]',annual)
+            page.click('dialog [type=submit]')
+        create('示例乙','2026-04','general')
+        before=active()
+        annual_profit('0.00')
+        page.wait_for_selector('[name=confirmAdjustments]')
+        assert '拟将持续经营净利润填为 -387.50 元' in page.inner_text('dialog')
+        assert page.locator('.adjustments li').count()==2
+        assert '综合收益总额' in page.inner_text('.adjustments')
+        assert not page.is_checked('[name=confirmAdjustments]')
+        page.click('dialog [type=submit]')
+        assert page.is_visible('[name=confirmAdjustments]') and active()==before
+        click('close')
+        annual_profit('-387.49')
+        page.wait_for_selector('dialog #error:not(:empty)')
+        assert '相差 0.01 元' in page.inner_text('#error') and active()==before
+        click('close')
+        annual_profit('')
+        page.wait_for_selector('[name=confirmAdjustments]')
+        page.check('[name=confirmAdjustments]')
+        save()
+        assert active()==before
+        click('saveOpen')
+        assert active()['open']['lp']['1']==-38750 and active()['open']['lp']['26']==0
+        assert active()['open']['p']==before['open']['p']
         sample.close()
         click('nav:0')
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth')<=390
         assert not errors,errors
         assert not [u for u in requests if not u.startswith('blob:') and u!=url],requests
-        print('通过：三页税务报送 PDF、跨行表头、仅导入资产负债表、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
+        print('通过：上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、仅导入资产负债表、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
     except Exception:
         print(errors, page.locator('body').inner_text()[-400:])
         raise

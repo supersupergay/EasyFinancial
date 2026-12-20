@@ -1,5 +1,5 @@
 import { general } from './general.js'
-import { check, cents, shift, pad, titles, small, combine } from './model.js'
+import { check, cents, money, shift, pad, titles, small, combine } from './model.js'
 const radicals = {
   '⻓': '长',
   '⻛': '风',
@@ -238,7 +238,7 @@ function statementHeader(lines) {
 function companyOf(meta) {
   return meta
     .join('')
-    .match(/编制单位:?(.*?)(?=报送日期|申报日期|打印日期|税款所属期|纳税人识别号|单位:|\d{4}年|$)/)?.[1]
+    .match(/编制单位:?(.*?)(?=编制单位:|报送日期|申报日期|打印日期|税款所属期|纳税人识别号|单位:|\d{4}年|$)/)?.[1]
 }
 function sameStatement(oldMeta, meta) {
   const first = periodInfo(oldMeta.join('')),
@@ -392,14 +392,62 @@ function periodInfo(text) {
   return {}
 }
 
-function readColumn(sheet, h, kind, col, s) {
+// The profit split classifies net income. It never adds to the net income amount.
+// Keep the source cell state: a printed zero and a missing cell are different evidence.
+function checkProfitSplit(all, full, missing, context, adjustments) {
+  const net = full[24],
+    continuing = all[25] ?? 0,
+    stopped = full[26]
+  if (continuing === full[25]) return
+  const original = (id) => (missing(id) ? '空白或未列示' : ' ' + money(all[id]) + ' 元')
+  const details = `${context}净利润 ${money(net)} 元，持续经营净利润${original(25)}，终止经营净利润${original(26)}。`
+  if (continuing === 0 && (stopped === 0 || missing(25))) {
+    const basis = stopped === 0 ? '如无终止经营损益，' : '扣除终止经营净利润后，'
+    adjustments.push(details + basis + '拟将持续经营净利润填为 ' + money(full[25]) + ' 元。净利润不变。')
+    return
+  }
+  throw Error(
+    details +
+      '两项合计与净利润相差 ' +
+      money(Math.abs(continuing - full[25])) +
+      ' 元，请核对原表同一列的金额及正负号。',
+  )
+}
+// A zero on a subtotal can be a placeholder. Require the original final
+// amounts to corroborate the calculation before offering a replacement.
+function checkTotals(s, kind, all, full, blank, context, adjustments) {
+  const missing = (id) => blank.has(id) || all[id] == null
+  const finalRows = kind === 'b' ? [s.assets, s.total] : [kind === 'p' ? s.profit : s.end]
+  const verified = finalRows.every((i) => !missing(i) && all[i] === full[i])
+  for (const i of s.totals[kind]) {
+    if (s === general && kind === 'p' && i === 25) {
+      checkProfitSplit(all, full, missing, context, adjustments)
+      continue
+    }
+    if (all[i] == null || all[i] === full[i]) continue
+    const name = s.names[kind][i]
+    const original = blank.has(i) ? '空白或横线' : money(all[i]) + ' 元'
+    if (all[i] === 0 && verified) {
+      adjustments.push(
+        context + label(name) + '原表为 ' + original + '，按明细拟补列为 ' + money(full[i]) + ' 元。',
+      )
+      continue
+    }
+    const difference = money(Math.abs(full[i] - all[i]))
+    throw Error(
+      `${context}${name}与明细合计不符。原表为 ${original}，按明细计算为 ${money(full[i])} 元，相差 ${difference} 元，请核对金额和列序。`,
+    )
+  }
+}
+function readColumn(sheet, h, kind, col, s, context, adjustments) {
   const bs = kind === 'b',
     headers = sheet[h].map(clean)
   const right = bs ? headers.findIndex((v, i) => i > 0 && /负债|权益/.test(v)) : 0
   check(!bs || right > 0, '资产负债表应左右排列')
   const all = {},
     source = s.names[kind],
-    seen = new Set()
+    seen = new Set(),
+    blank = new Set()
   let populated = false
   const byName = new Map()
   source.forEach((name, n) => {
@@ -420,6 +468,7 @@ function readColumn(sheet, h, kind, col, s) {
       if (s === small && headers[off + 1] === '行次') check(Number(row[off + 1]) === id, '行次不符：' + name)
       seen.add(id)
       if (clean(v) !== '') populated = true
+      if (/^[—–-]?$/.test(clean(v))) blank.add(id)
       try {
         all[id] = amount(v)
       } catch {
@@ -439,9 +488,7 @@ function readColumn(sheet, h, kind, col, s) {
   const missing = required.find((i) => !seen.has(i))
   check(!missing, '缺少关键项目：' + source[missing])
   const full = s.full(kind, all)
-  for (const i of s.totals[kind]) {
-    if (seen.has(i)) check(full[i] === all[i], source[i] + '与明细合计不符，请核对金额和列序')
-  }
+  checkTotals(s, kind, all, full, blank, context, adjustments)
   if (bs) check(full[s.assets] === full[s.total], '资产负债表不平衡')
   return full
 }
@@ -459,7 +506,8 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
   const found = new Set(),
     companies = new Set(),
     result = structuredClone(open),
-    review = []
+    review = [],
+    adjustments = []
   const quarters = { p: new Map(), c: new Map() }
   function accept(key, kind, values) {
     check(!found.has(key), '存在重复的报表')
@@ -512,6 +560,16 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     const company = companyOf(meta)
     if (company) companies.add(company)
     const header = sheet[h].map(clean)
+    const read = (column) =>
+      readColumn(
+        sheet,
+        h,
+        kind,
+        column,
+        standard,
+        info.end + ' ' + name + '「' + header[column] + '」',
+        adjustments,
+      )
     const col = (regex) => header.findIndex((v) => regex.test(v))
     const current = col(/^本(?:期|季度|季|月|年)(?:金额|发生额|数)$/)
     let ytd = col(/^本年(?:年初至报告期末|累计)(?:金额|发生额|数)?$/)
@@ -525,8 +583,8 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
         '逐季汇总需要明确标有季度的单季发生额',
       )
       check(!quarters[kind].has(q), name + ' 第 ' + q + ' 季度重复')
-      const value = readColumn(sheet, h, kind, current, standard)
-      quarters[kind].set(q, { value, reported: ytd > 0 ? readColumn(sheet, h, kind, ytd, standard) : null })
+      const value = read(current)
+      quarters[kind].set(q, { value, reported: ytd > 0 ? read(ytd) : null })
       continue
     }
     if (ytd < 0 && (info.ytd || (source.ytd && header[current] === '本期金额'))) ytd = current
@@ -550,7 +608,7 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
               '未列本年累计金额。若「本期金额」为单季数，请从第一季度起逐季汇总。若已是累计数，请确认取数方式。也可仅导入资产负债表。'
           : name + '缺少期末或年初余额',
       )
-      accept(key, kind, readColumn(sheet, h, kind, column, standard))
+      accept(key, kind, read(column))
     }
   }
   for (const kind of ['p', 'c']) {
@@ -583,5 +641,6 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     company: [...companies][0],
     target,
     review,
+    adjustments: [...new Set(adjustments)],
   }
 }

@@ -229,3 +229,142 @@ test('简写的自然季度、含行次的一般企业表、括号负数和旧�
   validateBook(legacy)
   assert.equal(calculate(legacy).p[32], 49500)
 })
+
+function annualProfit(net, continuing, discontinued) {
+  const rows = [
+    [1, net],
+    [19, net],
+    [22, net],
+    [24, net],
+    [25, continuing],
+    [26, discontinued],
+    [40, net],
+  ]
+  return [
+    ['利润表', '会企02表', '2025年度'],
+    ['项目', '本期金额', '上期金额'],
+    ...rows.map(([id, v]) => [general.names.p[id], v, id === 26 ? 0 : 8000]),
+  ]
+}
+
+test('上年年报分类为零、空白或横线时提示确认，不重复计入净利润', () => {
+  for (const [net, cont, disc] of [
+    [100.01, 0, 0],
+    [-100.01, '', ''],
+    [100.01, '—', '-'],
+    [-100.01, '0.00', ''],
+  ]) {
+    const book = createBook('示例甲', '2026-04', 'general')
+    const input = annualProfit(net, cont, disc)
+    input[0].push('编制单位：示例甲', '编制单位：示例甲')
+    const original = structuredClone(input)
+    const result = parseStatements([input], book.start, book.open, { period: 'year' }, general)
+    assert.equal(result.company, '示例甲')
+    assert.deepEqual(result.found, ['lp'])
+    assert.equal(result.adjustments.length, 1)
+    assert.match(result.adjustments[0], /2025-12 利润表「本期金额」.*拟将持续经营净利润填为/)
+    assert.deepEqual(input, original)
+    assert.deepEqual(result.open.p, book.open.p)
+    const r = calculate({ ...book, open: result.open }, '2026-12')
+    const expected = net > 0 ? 10001 : -10001
+    assert.equal(r.lp[24], expected)
+    assert.equal(r.lp[25], expected)
+    assert.equal(r.lp[26], 0)
+    assert.equal(r.lp[40], expected)
+    assert.equal(r.p[24], 0)
+    assert.equal(reports(r, 'year')[1].rows[24][2], expected)
+  }
+})
+test('净利润分类一致时直接接受，允许已列示的终止经营亏损，保留非零冲突校验', () => {
+  const parse = (sheet) => parseStatements([sheet], '2026-01', opening(), {}, general)
+  for (const [net, cont, disc] of [
+    [0, 0, 0],
+    [20, 20, 0],
+    [20, 25, -5],
+    [0, 5, -5],
+    [20, 0, 20],
+  ]) {
+    const r = parse(annualProfit(net, cont, disc))
+    assert.deepEqual(r.adjustments, [])
+    assert.equal(r.open.lp[26], disc * 100)
+    assert.equal(general.full('p', r.open.lp)[25], cont * 100)
+  }
+  const partial = parse(annualProfit(20, '', -5))
+  assert.match(partial.adjustments[0], /拟将持续经营净利润填为 25.00 元/)
+  assert.equal(partial.open.lp[26], -500)
+  assert.throws(() => parse(annualProfit(20, 19.99, 0)), /本期金额.*相差 0.01 元/)
+  assert.throws(() => parse(annualProfit(20, 0, 19)), /相差 1.00 元/)
+  assert.throws(() => parse(annualProfit(20, 22, -1)), /相差 1.00 元/)
+  const wrong = annualProfit(20, 0, 0)
+  wrong[5][1] = 19
+  assert.throws(() => parse(wrong), /四、净利润.*明细合计不符/)
+  wrong[5][1] = 20
+  wrong[8][1] = 0
+  assert.match(parse(wrong).adjustments[1], /综合收益总额.*20.00 元/)
+  wrong[8][1] = 19
+  assert.throws(() => parse(wrong), /综合收益总额.*明细合计不符/)
+})
+
+for (const id of ['general', 'small']) {
+  const generalBook = id === 'general'
+  const amountCol = generalBook ? 1 : 2
+  function annual(book) {
+    const standard = schema(book)
+    const tables = sheets({ ...book, period: '2025-12' }, 'year')
+    function replace(table, row, value) {
+      const name = standard.names[['b', 'p', 'c'][table]][row]
+      const line = tables[table].find((r) => r.includes(name))
+      line[line.indexOf(name) + amountCol] = value
+    }
+    const parse = () => parseStatements(tables, '2026-01', opening(), {}, standard)
+    return { standard, replace, parse }
+  }
+  test(id + ' 三表保留全零、收支抵销、零利润和零现金净额', () => {
+    const b = createBook('示例甲', '2025-01', id)
+    const { standard } = annual(b)
+    assert.deepEqual(annual(b).parse().adjustments, [])
+    b.entries = [
+      entry('销售收款', '2025-01-10', '', 12345, standard),
+      entry('办公费用', '2025-11-01', '', 12345, standard),
+    ]
+    const { open, adjustments } = annual(b).parse()
+    assert.deepEqual(adjustments, [])
+    assert.equal(open.lp[1], 12345)
+    assert.equal(standard.full('p', open.lp)[standard.profit], 0)
+    assert.equal(open.lc[1], 12345)
+    assert.equal(standard.full('c', open.lc)[standard.end], 0)
+    assert.equal(standard.full('b', open.b)[standard.assets], 0)
+  })
+  test(id + ' 三表小计为零或空白时，须由独立总额核实，保留非零矛盾及关键总额校验', () => {
+    const book = example(id)
+    const { replace, parse, standard } = annual(book)
+    const original = parse()
+    assert.deepEqual(original.adjustments, [])
+    replace(0, generalBook ? 14 : 15, 0)
+    replace(1, generalBook ? 19 : 21, '—')
+    replace(2, generalBook ? 4 : 7, '')
+    const result = parse()
+    assert.deepEqual(result.open, original.open)
+    assert.equal(result.adjustments.length, 3)
+    assert.match(result.adjustments[0], /资产负债表.*流动资产合计.*1,545.00 元/)
+    assert.match(result.adjustments[1], /利润表.*营业利润.*545.00 元/)
+    assert.match(
+      result.adjustments[2],
+      generalBook
+        ? /现金流量表.*经营活动现金流入小计.*550.00 元/
+        : /现金流量表.*经营活动产生的现金流量净额.*530.00 元/,
+    )
+    for (const [table, key] of [
+      [0, standard.assets],
+      [0, standard.total],
+      [1, standard.profit],
+      [2, standard.end],
+    ]) {
+      const testCase = annual(book)
+      testCase.replace(table, key, 0)
+      assert.throws(testCase.parse, /明细合计不符/)
+    }
+    replace(2, generalBook ? 4 : 7, 0.01)
+    assert.throws(parse, /现金流量表.*明细合计不符/)
+  })
+}
