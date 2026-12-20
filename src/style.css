@@ -815,6 +815,12 @@ table {
   color: #b36216;
   margin-bottom: 16px;
 }
+.missingReports {
+  margin-bottom: 16px;
+}
+.openingStats .pending {
+  color: #35579c;
+}
 .openingStats {
   gap: 28px;
   flex-wrap: wrap;
@@ -1407,5 +1413,263 @@ input[name='amount'] {
   .paper td:nth-child(4n + 3),
   .paper td:nth-child(4n) {
     font-family: Arial, sans-serif;
+  }
+}
+.paper.general {
+  font-size: 13px;
+  min-width: 850px;
+}
+.paper.general.bs {
+  min-width: 1000px;
+}
+.paper.general table :is(th, td) {
+  width: auto;
+  text-align: right;
+  font-family: Arial, 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+}
+.paper.general table th {
+  text-align: center;
+  font-weight: 600;
+}
+.paper.general table td:first-child,
+.paper.general.bs table td:nth-child(4) {
+  text-align: left;
+}
+.paper.general.cols5 table th:first-child {
+  width: 38%;
+}
+.paper.general.cols3 table th:first-child {
+  width: 54%;
+}
+.paper.general.bs table th:first-child,
+.paper.general.bs table th:nth-child(4) {
+  width: 21%;
+}
+.paper.general td:not(:first-child) {
+  font-variant-numeric: tabular-nums;
+}
+.paper.general table td.tiny {
+  font-size: 0.76em;
+  letter-spacing: -0.04em;
+}
+.quarters {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding: 12px 0 4px;
+  border-bottom: 1px solid var(--line);
+}
+.quarters button {
+  font-size: 13px;
+  padding: 0 6px;
+  margin-bottom: 10px;
+}
+.standard {
+  color: #5c708d;
+  font-size: 12px;
+  background: #f2f5fa;
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+.stack .reportFiles {
+  position: relative;
+  align-items: center;
+  padding: 26px 14px;
+  border: 1px dashed #a7bce6;
+  border-radius: 10px;
+  background: #f7faff;
+  color: #60728f;
+  text-align: center;
+}
+.reportFiles:hover, .reportFiles:focus-within {
+  background: #edf4ff;
+  border-color: var(--blue);
+}
+.reportFiles svg, .reportFiles strong {
+  color: var(--blue);
+}
+.reportFiles strong {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.reportFiles input[type='file'] {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+dialog.editReport {
+  width: min(820px, 96vw);
+}
+.reviewHeader {
+  margin-bottom: 14px;
+}
+.reviewHeader .btn,
+.editFoot .btn {
+  flex-shrink: 0;
+}
+.importReview .notice + label {
+  margin-top: 12px;
+}
+.editTools {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) auto;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.editTools :is(select, input) {
+  min-width: 0;
+  width: 100%;
+}
+.editGrid {
+  max-height: 45vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.editGrid th {
+  background: #f3f6fb;
+  color: #506079;
+  position: sticky;
+  top: 0;
+  text-align: left;
+  z-index: 1;
+}
+.editGrid td,
+.editGrid th {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.editGrid th {
+  padding-block: 12px;
+}
+.editGrid :is(th, td):nth-child(n + 2) {
+  width: 23%;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.editGrid td:nth-child(2) {
+  color: #60728f;
+}
+.editGrid input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  font-size: 13px;
+}
+.editGrid [data-cell] {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.editGrid .subtotal {
+  background: #f7faff;
+  font-weight: 600;
+}
+.editGrid .edited input {
+  border-color: var(--blue);
+  background: #f2f7ff;
+}
+.editGrid .mismatch {
+  background: #fff2d9;
+}
+.editFoot {
+  gap: 12px;
+  margin-top: 10px;
+}
+.editFoot .hint {
+  margin: 0;
+}
+.differences {
+  margin: 10px 0;
+  border-radius: 8px;
+  background: #fff5e6;
+  color: #96561a;
+  padding: 12px 14px;
+  font-size: 13px;
+}
+.differences summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.differences ul {
+  max-height: 20vh;
+  overflow: auto;
+  padding-left: 18px;
+  line-height: 1.8;
+}
+@media (max-width: 600px) {
+  .editTools {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .editTools select {
+    grid-column: span 2;
+  }
+  .editGrid td,
+  .editGrid th {
+    padding: 5px;
+  }
+  .editGrid :is(th, td):nth-child(n + 2) {
+    width: 28%;
+  }
+  .editGrid input {
+    padding: 4px;
+  }
+}
+dialog.importReview {
+  width: min(730px, 94vw);
+}
+.importReview .review {
+  max-height: clamp(110px, 92vh - 590px, 25vh);
+}
+.adjustments {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  max-height: 21vh;
+  overflow-y: auto;
+}
+.adjustments li + li {
+  margin-top: 6px;
+}
+.review {
+  margin: 12px 0;
+  max-height: 32vh;
+  overflow: auto;
+}
+.review table {
+  font-size: 13px;
+}
+.review td {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.review td:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+@media print {
+  .paper.general,
+  .paper.general.bs {
+    min-width: 0;
+    font-size: 8pt;
+  }
+  .paper.general table :is(th, td) {
+    height: 5.4mm;
+    padding: 1px 2px;
+    line-height: 1.12;
+    font-family: Arial, SimSun, 'Noto Serif CJK SC', serif;
+  }
+  .paper.general table th {
+    height: 7mm;
+  }
+}
+.top > .standard {
+  margin-right: auto;
+}
+@media (max-width: 880px) {
+  .top > .standard {
+    display: none;
   }
 }
