@@ -34,18 +34,39 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         if name.endswith('.xlsx'):
             assert ZipFile(dst).testzip() is None
         return dst
-    def create(name,month):
+    def create(name,month,standard="small"):
         click('switch')
         click('create')
         page.fill('[name=name]',name)
+        page.select_option("[name=standard]",standard)
         page.fill('[name=start]',month)
         save()
-    def upload(action,path):
+    def upload(action,path,source="prior",basis="auto"):
         click(action)
+        if action=='uploadForms':
+            page.select_option('[name=source]',source)
+            page.select_option('[name=basis]',basis)
         page.set_input_files('[name=file]',path)
         save()
         page.wait_for_selector('dialog h2:text("确认")')
         save()
+    def quarterly(year,month,filename):
+        click('period')
+        click('quarter:'+year+'-'+month)
+        assert page.input_value('#reportMode')=='quarter'
+        click('nav:4')
+        assert '本季度金额' in page.inner_text('.paper')
+        click('export')
+        page.select_option('[name=scope]','0')
+        excel=download(filename+'.xlsx',save)
+        click('export')
+        page.select_option('[name=scope]','0')
+        page.select_option('[name=format]','print')
+        save()
+        pdf=Path(tmp)/(filename+'.pdf')
+        page.pdf(path=pdf,prefer_css_page_size=True)
+        assert page.locator('#print .paper').count()==3
+        return [excel,pdf]
     def active():
         state=json.loads(page.evaluate('localStorage.getItem("easyfinancial.v1")'))
         return next(b for b in state['books'] if b['id']==state['active'])
@@ -108,11 +129,75 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         save()
         assert page.locator('#print .paper').count()==3
         assert len(page.pdf(prefer_css_page_size=True))>10000
+        small=quarterly('2025','06','small')
+        create('模拟商店','2025-07')
+        upload('uploadForms',small[1])
+        click('saveOpen')
+        assert active()['open']['b']['1']==12277
+        create('示例甲','2025-01','general')
+        click('nav:1')
+        for month,t,v in [('01','股东出资','1000'),('03','销售收款','500'),('04','预收货款','200'),('05','合同负债转收入','123.45'),('06','确认使用权资产','300'),('06','使用权资产折旧','20'),('06','计提租赁利息','10'),('06','支付租赁款','40')]:
+            click('add')
+            page.fill('[name=date]','2025-'+month+'-08')
+            page.select_option('[name=type]',t)
+            page.fill('[name=amount]',v)
+            save()
+        q1=quarterly('2025','03','general1')
+        q2=quarterly('2025','06','general2')
+        assert '93.45' in page.inner_text('.paper') and '593.45' in page.inner_text('.paper')
+        for file in [*q2,[q1[1],q2[1]]]:
+            create('示例甲','2025-07','general')
+            upload('uploadForms',file,basis='chain' if type(file)==list else 'auto')
+            click('saveOpen')
+            data=active()['open']
+            assert data['b']['1']==166000 and data['b']['26']==28000 and data['b']['53']==27000
+            assert data['b']['41']==7655 and data['b']['70']==59345
+            assert data['p']['1']==62345 and data['c']['34']==0 and data['c']['29']==4000
+        create('示例甲','2026-01','general')
+        upload('uploadForms',q2[1],source='compare2')
+        click('saveOpen')
+        assert active()['open']['comparisons']['2025-Q2']['p'][24]==9345
+        click("nav:0")
+        click('period')
+        click('quarter:2026-06')
+        click('nav:4')
+        assert '93.45' in page.inner_text('.paper')
+        # An unrelated PDF must not silently replace any opening data.
+        before=active()
+        click('nav:2')
+        click('uploadForms')
+        page.set_input_files('[name=file]',q1[1])
+        save_button=page.locator('dialog [type=submit]')
+        save_button.click()
+        page.wait_for_selector('dialog #error:not(:empty)')
+        assert active()==before
+        click('close')
+        click('nav:0')
+        sample=browser.new_page(offline=True)
+        sample.set_content("""<!doctype html><html lang="zh-CN"><style>table{width:100%;table-layout:fixed;text-align:center}</style>
+          <table><tr><th>日期</th><th>业务类别</th><th>摘要</th><th>金额</th></tr>
+          <tr><td>2026-06-03</td><td>销售收款</td><td>测试项目</td><td>2,222.13</td></tr></table></html>""")
+        ledger=Path(tmp)/'ledger.pdf'
+        sample.pdf(path=ledger,format='A4')
+        click('nav:1')
+        upload('import',ledger)
+        assert active()['entries'][-1]['amount']==222213
+        sample.set_content('<body><canvas></canvas></body>')
+        scan=Path(tmp)/'scan.pdf'
+        sample.pdf(path=scan)
+        click('import')
+        page.set_input_files('[name=file]',scan)
+        page.click('dialog [type=submit]')
+        page.wait_for_selector('dialog #error:not(:empty)')
+        assert '无可识别文字' in page.inner_text('#error')
+        click('close')
+        sample.close()
+        click('nav:0')
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth')<=390
         assert not errors,errors
         assert not [u for u in requests if not u.startswith('blob:') and u!=url],requests
-        print('通过：离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
+        print('通过：三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
     except Exception:
         print(errors, page.locator('body').inner_text()[-400:])
         raise

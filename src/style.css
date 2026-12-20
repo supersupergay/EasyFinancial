@@ -1409,3 +1409,99 @@ input[name='amount'] {
     font-family: Arial, sans-serif;
   }
 }
+.paper.general {
+  font-size: 13px;
+  min-width: 850px;
+}
+.paper.general.bs {
+  min-width: 1000px;
+}
+.paper.general table :is(th, td) {
+  width: auto;
+  text-align: right;
+  font-family: Arial, 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+}
+.paper.general table th {
+  text-align: center;
+  font-weight: 600;
+}
+.paper.general table td:first-child,
+.paper.general.bs table td:nth-child(4) {
+  text-align: left;
+}
+.paper.general.cols5 table th:first-child {
+  width: 38%;
+}
+.paper.general.cols3 table th:first-child {
+  width: 54%;
+}
+.paper.general.bs table th:first-child,
+.paper.general.bs table th:nth-child(4) {
+  width: 21%;
+}
+.paper.general td:not(:first-child) {
+  font-variant-numeric: tabular-nums;
+}
+.paper.general table td.tiny {
+  font-size: 0.76em;
+  letter-spacing: -0.04em;
+}
+.quarters {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding: 12px 0 4px;
+  border-bottom: 1px solid var(--line);
+}
+.quarters button {
+  font-size: 13px;
+  padding: 0 6px;
+  margin-bottom: 10px;
+}
+.standard {
+  color: #5c708d;
+  font-size: 12px;
+  background: #f2f5fa;
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+.review {
+  margin: 12px 0;
+  max-height: 32vh;
+  overflow: auto;
+}
+.review table {
+  font-size: 13px;
+}
+.review td {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.review td:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+@media print {
+  .paper.general,
+  .paper.general.bs {
+    min-width: 0;
+    font-size: 8pt;
+  }
+  .paper.general table :is(th, td) {
+    height: 5.4mm;
+    padding: 1px 2px;
+    line-height: 1.12;
+    font-family: Arial, SimSun, 'Noto Serif CJK SC', serif;
+  }
+  .paper.general table th {
+    height: 7mm;
+  }
+}
+.top > .standard {
+  margin-right: auto;
+}
+@media (max-width: 880px) {
+  .top > .standard {
+    display: none;
+  }
+}

@@ -1,30 +1,23 @@
 import {
-  B,
-  P,
-  C,
-  accounts,
+  schema,
+  quarterLabel,
+  quarterAvailable,
+  quarterNumber,
+  periodData,
   calculate,
   check,
   custom,
-  detail,
   direction,
   entry,
-  full,
   goodMonth,
-  keys,
   lastDay,
   money,
-  names,
   reports,
   shift,
-  templateList,
-  templates,
   titles,
   validateBook,
   cents,
-  opening,
   pad,
-  inflows,
 } from './model.js'
 import { demo, today, thisMonth, createBook } from './demo.js'
 import { icon, mark, esc, btn, monthLabel, cards, charts, ledger, paper } from './views.js'
@@ -57,7 +50,8 @@ let state,
   book,
   result,
   tab = 0,
-  annual = false,
+  mode = 'month',
+  standard,
   range = 6,
   query = '',
   filter = '',
@@ -114,7 +108,7 @@ function load() {
     localOK = false
   }
   if (!state) {
-    const sample = demo()
+    const sample = demo('general')
     state = { active: sample.id, books: [sample] }
     if (localOK) save()
   }
@@ -138,7 +132,7 @@ function resetFilters() {
   query = ''
   filter = ''
   page = 1
-  annual = false
+  mode = 'month'
   openKey = 'b'
   draft = null
   dirty = false
@@ -152,16 +146,18 @@ function leave(fn) {
   })
 }
 function go(n) {
+  const activeMode = mode
   resetFilters()
+  mode = activeMode
   tab = n
   document.body.classList.remove('menu')
   render()
   window.scrollTo(0, 0)
 }
-function period(m) {
+function period(m, kind = 'month') {
   check(goodMonth(m) && m >= book.start, '账期不能早于启用月 ' + book.start)
   page = 1
-  annual = false
+  mode = kind
   update({ ...book, period: m })
 }
 function modal(title, content, submit, action, cls = '') {
@@ -202,12 +198,12 @@ function shell() {
     </aside><div class="workspace"><header class="top">
     ${btn('menu', '', 'Menu', 'plain mobile', '菜单')}
     <button class="company" data-act="switch"><span class="building">${icon('Building2', 19)}</span>${bookButton(book)}${icon('ChevronDown', 16)}</button>
-    <div class="topright"><button data-act="nav:7" class="status ${saved ? '' : 'down'}">${icon(saved ? 'CircleCheck' : 'TriangleAlert', 16)}${saved ? (dirty ? '期初待保存' : '已自动保存') : '请立即备份'}</button><span></span>
+    <span class="standard">${standard.label}</span><div class="topright"><button data-act="nav:7" class="status ${saved ? '' : 'down'}">${icon(saved ? 'CircleCheck' : 'TriangleAlert', 16)}${saved ? (dirty ? '期初待保存' : '已自动保存') : '请立即备份'}</button><span></span>
       ${btn('help', '使用帮助', 'CircleHelp', 'plain help')}</div></header>
     <main>${saved ? '' : notice(conflict ? '另一个窗口已修改账套。当前页面已暂停自动保存，请备份后重新打开。' : '本地存储不可用或空间不足。请在关闭前下载备份，避免丢失。', true)}<div id="content"></div></main></div>`
 }
 function heading(actions = '') {
-  return `<div class="heading"><div class="row"><h1>${nav[tab][0]}</h1>${tab < 6 && tab !== 2 ? `<button class="period" data-act="period">${icon('CalendarDays', 16)}${monthLabel(book.period)}${icon('ChevronDown', 14)}</button>` : ''}</div><div class="actions">${actions}</div></div>`
+  return `<div class="heading"><div class="row"><h1>${nav[tab][0]}</h1>${tab < 6 && tab !== 2 ? `<button class="period" data-act="period">${icon('CalendarDays', 16)}${tab >= 3 && mode === 'quarter' ? quarterLabel(book.period) : tab >= 3 && mode === 'year' ? book.period.slice(0, 4) + '年' : monthLabel(book.period)}${icon('ChevronDown', 14)}</button>` : ''}</div><div class="actions">${actions}</div></div>`
 }
 function sortedRows() {
   return book.entries
@@ -222,7 +218,7 @@ function dashboard() {
     (result.issues.length ? notice(esc(result.issues[0]) + '，请检查期初数据和账目流水。', true) : '') +
     cards(result) +
     charts(result, range) +
-    `<section class="panel"><div class="paneltitle row"><h2>最近流水</h2>${btn('nav:1', '查看全部 ' + icon('ArrowRight', 15), '', 'link')}</div>${ledger(sortedRows().slice(0, 5))}</section>`
+    `<section class="panel"><div class="paneltitle row"><h2>最近流水</h2>${btn('nav:1', '查看全部 ' + icon('ArrowRight', 15), '', 'link')}</div>${ledger(sortedRows().slice(0, 5), false, standard.accounts)}</section>`
   )
 }
 function transactions() {
@@ -238,7 +234,7 @@ function refreshRows() {
     const flow = direction(e) * e.amount
     return (
       (!+filter || +filter === (flow > 0 ? 1 : flow < 0 ? 2 : 3)) &&
-      [e.desc, e.type, accounts[e.d], accounts[e.k]].some((s) =>
+      [e.desc, e.type, standard.accounts[e.d], standard.accounts[e.k]].some((s) =>
         s.toLowerCase().includes(query.trim().toLowerCase()),
       )
     )
@@ -247,7 +243,7 @@ function refreshRows() {
   page = Math.min(page, pages || 1)
   $('#count').textContent = '共 ' + rows.length + ' 笔'
   $('#records').innerHTML =
-    ledger(rows.slice((page - 1) * pageSize, page * pageSize), true) +
+    ledger(rows.slice((page - 1) * pageSize, page * pageSize), true, standard.accounts) +
     (pages > 1
       ? `<div class="pages">${btn('page:-1', '', 'ChevronLeft', '', '上一页')}${page} / ${pages}${btn('page:1', '', 'ChevronRight', '', '下一页')}</div>`
       : '')
@@ -256,6 +252,12 @@ function changePeriod(year = +book.period.slice(0, 4)) {
   modal(
     '选择会计期间',
     `<div class="year row">${btn('year:' + (year - 1), '', 'ChevronLeft', 'plain', '上一年')}<b>${year} 年</b>${btn('year:' + (year + 1), '', 'ChevronRight', 'plain', '下一年')}</div>
+  <p class="hint">季报按自然季度汇总，需从季初或更早月份启用。</p><div class="quarters">${[1, 2, 3, 4]
+    .map((q) => {
+      const m = year + '-' + pad(q * 3)
+      return `<button type="button" class="btn ${mode === 'quarter' && book.period === m ? 'primary' : 'light'}" data-act="quarter:${m}" ${quarterAvailable(book.start, m) ? '' : 'disabled'}>第${q}季度</button>`
+    })
+    .join('')}</div>
   <div class="months">${Array.from({ length: 12 }, (_, i) => {
     const m = year + '-' + pad(i + 1)
     return `<button type="button" data-act="month:${m}" class="btn ${m === book.period ? 'primary' : 'plain'}" ${m < book.start ? 'disabled' : ''}>${i + 1} 月</button>`
@@ -265,10 +267,24 @@ function changePeriod(year = +book.period.slice(0, 4)) {
   )
 }
 function editEntry(i) {
+  const {
+    accounts,
+    templates,
+    keys,
+    inflows,
+    names: { c: C },
+  } = standard
+  const templateList = Object.keys(templates)
   const old = book.entries[i]
   const e =
     old ||
-    entry('销售收款', thisMonth === book.period ? today : book.period + '-' + lastDay(book.period), '', 0)
+    entry(
+      '销售收款',
+      thisMonth === book.period ? today : book.period + '-' + lastDay(book.period),
+      '',
+      0,
+      standard,
+    )
   const groups = ['收款', '付款', '非现金']
     .map(
       (s, j) =>
@@ -276,7 +292,7 @@ function editEntry(i) {
         s +
         '">' +
         templateList
-          .filter((t) => direction(entry(t)) === [1, -1, 0][j])
+          .filter((t) => direction(entry(t, null, null, 0, standard)) === [1, -1, 0][j])
           .map((t) => option(t, t, e.type))
           .join('') +
         '</optgroup>',
@@ -313,7 +329,13 @@ function editEntry(i) {
     '保存流水',
     (form) => {
       const data = form.elements
-      const row = entry(data.type.value, data.date.value, data.desc.value.trim(), cents(data.amount.value))
+      const row = entry(
+        data.type.value,
+        data.date.value,
+        data.desc.value.trim(),
+        cents(data.amount.value),
+        standard,
+      )
       if (row.type === custom) Object.assign(row, { d: data.d.value, k: data.k.value, cf: +data.cf.value })
       const entries = book.entries.slice()
       if (old) entries[i] = row
@@ -321,7 +343,7 @@ function editEntry(i) {
       page = 1
       query = ''
       filter = ''
-      annual = false
+      mode = 'month'
       update({ ...book, period: row.date.slice(0, 7), entries }, '流水已保存，报表已更新')
     },
   )
@@ -340,7 +362,7 @@ function editEntry(i) {
     const dir = direction({ d: form.d.value, k: form.k.value })
     form.cf.innerHTML = dir
       ? keys('c')
-          .filter((n) => n !== 21 && inflows.includes(n) === dir > 0)
+          .filter((n) => n !== standard.begin && inflows.includes(n) === dir > 0)
           .map((n) => option(n, n + ' · ' + C[n], active))
           .join('')
       : option(0, '非现金业务', 0)
@@ -353,7 +375,7 @@ function editEntry(i) {
 function books() {
   return (
     heading(btn('create', '新建账套', 'Plus', 'primary')) +
-    `<section class="panel block"><h2>企业账套</h2>${state.books.map((b, i) => `<div class="listrow"><div><div class="row">${bookButton(b)}</div><small>启用于 ${monthLabel(b.start)}　·　${b.entries.length} 笔流水</small></div><div class="actions">${b.id === book.id ? '<span class="up">当前账套</span>' : btn('select:' + i, '切换', '', 'light')}${btn('rename:' + i, '', 'Pencil', 'plain', '修改名称')}${state.books.length > 1 ? btn('remove:' + i, '', 'Trash2', 'plain red', '删除账套') : ''}</div></div>`).join('')}</section><p class="hint">各账套相互独立。首次使用请新建企业账套，填写期初数据，再录入流水。示例账套仅含虚构数据。</p>`
+    `<section class="panel block"><h2>企业账套</h2>${state.books.map((b, i) => `<div class="listrow"><div><div class="row">${bookButton(b)}</div><small>${schema(b).label}　·　启用于 ${monthLabel(b.start)}　·　${b.entries.length} 笔流水</small></div><div class="actions">${b.id === book.id ? '<span class="up">当前账套</span>' : btn('select:' + i, '切换', '', 'light')}${btn('rename:' + i, '', 'Pencil', 'plain', '修改名称')}${state.books.length > 1 ? btn('remove:' + i, '', 'Trash2', 'plain red', '删除账套') : ''}</div></div>`).join('')}</section><p class="hint">各账套相互独立。首次使用请新建企业账套，填写期初数据，再录入流水。示例账套仅含虚构数据。</p>`
   )
 }
 function chooseBook() {
@@ -373,7 +395,7 @@ function editBook(i) {
   modal(
     b ? '修改企业名称' : '新建账套',
     `<div class="stack">${field('企业全称', input('name', b?.name, 'placeholder="与报送时的编制单位一致" required maxlength="50" autofocus'))}
-    ${!b ? field('首个记账月份', input('start', thisMonth, 'type="month" required')) + notice('按《小企业会计准则》编制三张主表。启用月份决定期初数据的截止时间，创建后固定。') : ''}</div>`,
+    ${!b ? field('会计制度', '<select name="standard"><option value="general">一般企业（新金融、新收入、新租赁准则）</option><option value="small">小企业会计准则</option></select>') + field('首个记账月份', input('start', shift(thisMonth, -((Number(thisMonth.slice(5)) - 1) % 3)), 'type="month" required')) + notice('默认从本季首月启用。使用上季报表建账，请选择本季首月（1、4、7 或 10 月）。会计制度和启用月份创建后固定。') : ''}</div>`,
     b ? '保存' : '创建并填写期初',
     (form) => {
       const name = form.elements.name.value.trim()
@@ -384,7 +406,7 @@ function editBook(i) {
         dialog.close()
         render()
       } else {
-        const next = createBook(name, form.elements.start.value)
+        const next = createBook(name, form.elements.start.value, form.elements.standard.value)
         validateBook(next)
         resetFilters()
         tab = 2
@@ -407,23 +429,26 @@ function help() {
     '使用帮助',
     `<div class="guide"><h3>1　建立账套</h3><p>点击左上方企业名称新建账套。新设企业可从零开始，已有企业请填入启用月之前的报表。年中启用需区分年初和上月末。</p>
   <h3>2　录入本期业务</h3><p>使用业务模板记账，或在自定义分录中选择借贷科目。销售收款一次确认收入和收款，已赊销的货款到账请选择应收回款。复合分录请拆成多笔。税额、折旧、成本和薪酬等需自行核算录入。</p>
-  <h3>3　核对并导出</h3><p>三表随流水更新，净利润自动计入未分配利润。点击月份切换期间，12 月可选年报。收支趋势统计实际现金流入流出，净利润采用权责发生制。默认货币资金均可随时支付。</p>
-  <h3>适用范围</h3><p>依据财政部财会〔2011〕17 号附录会小企 01、02、03 表。适用于执行《小企业会计准则》的企业，不含附注、地区申报扩展表或其他会计制度。请按当地申报要求复核科目、税费及格式。</p>
+  <h3>3　核对并导出</h3><p>三表随流水更新，净利润自动计入未分配利润。点击报表标题旁的日期选择月份或自然季度。季报按季末余额、本季发生额和年内累计分别列示，12 月可选年报。收支趋势统计实际现金流入流出，净利润采用权责发生制。一般企业可在期初余额中单列受限资金及交易性金融资产中的现金等价物。</p>
+  <h3>适用范围</h3><p>一般企业采用财会〔2019〕6 号附件 2 的会企 01、02、03 表，适用于已执行新金融、新收入和新租赁准则的非金融企业。小企业采用财会〔2011〕17 号附录三表。金额以元计，暂不含附注和地区扩展表。请按当地申报要求复核科目、税费及格式。</p>
   ${notice('程序无需联网。账套保存在本机，建议每次结账后通过「数据备份」保存一份副本。')}</div>`,
   )
 }
 function openSummary() {
+  const { full, assets, total } = standard
   const b = full('b', draft.b)
   const issues = calculate({ ...book, open: draft, entries: [] }, book.start).issues
-  return `<div class="openingStats"><span>期初资产 <b>¥ ${money(b[30])}</b></span><span>负债及权益 <b>¥ ${money(b[53])}</b></span>
+  return `<div class="openingStats"><span>期初资产 <b>¥ ${money(b[assets])}</b></span><span>负债及权益 <b>¥ ${money(b[total])}</b></span>
   <span class="${issues.length ? 'down' : 'up'}">${icon(issues.length ? 'TriangleAlert' : 'CircleCheck', 16)}${issues.length ? '待核对' : '校验通过'}</span></div>${issues.length ? notice(issues.map(esc).join('<br>'), true) : ''}`
 }
 function initial() {
+  const { keys, names, detail } = standard
   draft ??= clone(book.open)
   const jan = book.start.endsWith('-01')
   const list = jan ? ['b', 'lp', 'lc'] : Object.keys(labels)
   const key = openKey
-  const title = (k) => (k === 'b' && jan ? '上年末余额' : labels[k])
+  const title = (k) =>
+    k === 'b' && jan ? '上年末余额' : k === 'y' && standard.id === 'general' ? '上年年末余额' : labels[k]
   const desc = key.startsWith('l')
     ? '上年全年发生额，用于本年度年报的比较栏。'
     : key === 'b'
@@ -431,19 +456,23 @@ function initial() {
       : key === 'y'
         ? '填写上月资产负债表的年初余额。'
         : '填写上月报表的本年累计金额。'
-  const lines = keys(key).map((i) => {
+  const ids = keys(key)
+  const extra = standard.id === 'general' && (key === 'y' || key === 'b')
+  if (extra) ids.splice(0, ids.length, 1, 73, 2, 74, ...ids.filter((n) => ![1, 2, 73, 74].includes(n)))
+  const lines = ids.map((i) => {
     const label = names[key][i]
     const data = draft[key][i]
     return `<label class="openingField"><span class="lineNo">${pad(i)}</span><span class="${detail(key === 'y' ? 'b' : key.slice(-1), i) ? 'sub' : ''}">${label}</span><input inputmode="decimal" data-key="${i}" aria-label="${label}" value="${data ? money(data, false) : ''}" placeholder="0.00"></label>`
   })
-  const middle = key === 'b' || key === 'y' ? keys(key).indexOf(31) : Math.ceil(lines.length / 2)
+  const middle = key === 'b' || key === 'y' ? ids.indexOf(standard.liabilities) : Math.ceil(lines.length / 2)
   return (
     heading(btn('uploadForms', '导入往期报表', 'Upload') + btn('saveOpen', '保存期初', 'Save', 'primary')) +
     `<section class="panel block"><div class="row"><h2>启用期间　${monthLabel(book.start)}</h2><span id="draftState" class="muted">${dirty ? '尚未保存' : '单位：元'}</span></div>
-    <p class="hint">截止 ${monthLabel(shift(book.start, -1))}。新设企业可保持零余额。请按原表填入总额及其中项，合计行自动计算。</p>
+    <p class="hint">截止 ${monthLabel(shift(book.start, -1))}。新设企业可保持零余额。请按原表填入总额及其中项。支持导入上月或上季的 Excel 和文字版 PDF。</p>
+    ${draft.comparisons ? '<p class="hint">已载入同期比较数据　' + Object.keys(draft.comparisons).map(esc).join('、') + '</p>' : ''}
     <div id="openSummary">${openSummary()}</div>
     <div class="tabs">${list.map((k) => btn('openTab:' + k, title(k), '', key === k ? 'light' : 'plain')).join('')}</div>
-    <p class="hint">${desc} 金额最多两位小数，空白按零处理。</p>
+    <p class="hint">${desc}${extra ? ' 现金口径为货币资金扣除受限款、加交易性金融资产中的现金等价物。两项明细需手填，已包含在总额内。' : ''} 金额最多两位小数，空白按零处理。</p>
     <div class="openGrid"><div>${lines.slice(0, middle).join('')}</div><div>${lines.slice(middle).join('')}</div></div>
     <div class="spread">${btn('discard', '撤销未保存修改', '', 'plain')}${btn('saveOpen', '保存期初', 'Save', 'primary')}</div></section>`
   )
@@ -458,30 +487,40 @@ function readDraft() {
     }
   }
 }
-function annualSwitch() {
-  return book.period.endsWith('-12')
-    ? `<select id="annual" aria-label="报表类型">${option('0', '月报', annual ? '1' : '0')}${option('1', '年报', annual ? '1' : '0')}</select>`
-    : ''
+function periodOptions(long = false) {
+  return (
+    option('month', (long ? monthLabel(book.period) + ' · ' : '') + '月报', mode) +
+    (quarterAvailable(book.start, book.period)
+      ? option('quarter', (long ? quarterLabel(book.period) + ' · ' : '') + '季报', mode)
+      : '') +
+    (book.period.endsWith('-12')
+      ? option('year', (long ? book.period.slice(0, 4) + '年 · ' : '') + '年报', mode)
+      : '')
+  )
+}
+function reportSwitch() {
+  return `<select id="reportMode" aria-label="报表类型">${periodOptions()}</select>`
 }
 function checkIssues() {
   const issues = result.issues.slice()
   if (result.b[1] < 0) issues.push('期末货币资金为负，请核对期初余额及收付款')
   if (result.b[9] < 0) issues.push('期末存货为负，请核对入库和成本结转')
-  if (annual && result.lc[22] !== result.y[1])
-    issues.push('上年现金流量表的期末余额与本年年初货币资金不符，请补全上年数据')
+  if (mode === 'year' && result.lc[standard.end] !== standard.cash(result.y))
+    issues.push('上年现金流量表的期末余额与本年期初现金不符，请补全上年数据')
   return issues
 }
 function statement() {
-  const f = reports(result, annual)[tab - 3]
+  const f = reports(result, mode)[tab - 3]
   const issues = checkIssues()
   return (
     heading(
-      annualSwitch() +
+      reportSwitch() +
         btn('printOne', '打印 / PDF', 'Printer') +
         btn('export', '导出报表', 'Download', 'primary'),
     ) +
     (issues.length ? notice(issues.map(esc).join('<br>'), true) : '') +
-    `<section class="panel block"><div class="row"><span class="muted">小企业会计准则　/　${annual ? '年报' : '月报'}</span>${!issues.length ? '<span class="up row">' + icon('CircleCheck', 16) + '资产负债平衡，现金余额一致</span>' : ''}</div>
+    `<section class="panel block"><div class="row"><span class="muted">${standard.label}　/　${mode === 'year' ? '年报' : mode === 'quarter' ? '季报' : '月报'}</span>${!issues.length ? '<span class="up row">' + icon('CircleCheck', 16) + '资产负债平衡，现金余额一致</span>' : ''}</div>
+    ${standard.id === 'general' && tab > 3 && mode !== 'year' && !periodData(result, mode).comparative?.[tab === 4 ? 'p' : 'c'] ? '<p class="hint">上年同期数据暂缺，比较栏留空。季报比较数据可通过期初数据导入。</p>' : ''}
     <div class="scroll">${paper(f, book.name)}</div></section>`
   )
 }
@@ -490,26 +529,30 @@ function exportDialog() {
   modal(
     '导出财务报表',
     `<div class="stack"><div class="row">${bookButton(book)}</div>
-    ${field('报表期间', `<select name="period"><option value="0">${monthLabel(book.period)} · 月报</option>${book.period.endsWith('-12') ? option('1', book.period.slice(0, 4) + '年 · 年报', annual ? '1' : '0') : ''}</select>`)}
+    ${field('报表期间', `<select name="period">${periodOptions(true)}</select>`)}
     ${field('报表范围', '<select name="scope">' + formOptions.map((v, i) => option(i, v, tab >= 3 && tab <= 5 ? tab - 2 : 0)).join('') + '</select>')}
     ${field('导出方式', `<select name="format"><option value="excel">Excel 工作簿（.xlsx）</option>${window.saveReportPdf ? '<option value="pdf">保存 PDF 文件</option>' : ''}<option value="print">打印 / 另存为 PDF</option></select>`)}
-    ${notice('请确认期初、累计及比较数据已填完整，并核对各项余额。未填金额按零处理。')}</div>`,
+    ${notice('请确认期初、累计及比较数据已填完整，并核对各项余额。未填金额按零处理。一般企业月报、季报缺少上年同期数据时，对应比较栏留空。')}</div>`,
     '确认导出',
     async (form) => {
       const { scope, format, period } = form.elements
-      annual = period.value === '1'
+      mode = period.value
       if (tab >= 3 && tab <= 5) render()
       const issues = checkIssues()
       check(!issues.length, issues.join('；'))
       const n = +scope.value
-      const forms = reports(result, annual).filter((_, i) => !n || i === n - 1)
+      const forms = reports(result, mode).filter((_, i) => !n || i === n - 1)
       if (format.value !== 'excel') return print(forms, format.value === 'pdf')
       await exportForms(
         forms,
         book.name,
         book.name +
           '_' +
-          (annual ? book.period.slice(0, 4) + '年' : book.period) +
+          (mode === 'year'
+            ? book.period.slice(0, 4) + '年'
+            : mode === 'quarter'
+              ? quarterLabel(book.period)
+              : book.period) +
           '_' +
           (n ? titles[n - 1] : '财务报表'),
       )
@@ -533,16 +576,17 @@ function importDialog(kind) {
   const jan = book.start.endsWith('-01')
   const prior = shift(book.start, -1)
   const note = flow
-    ? '按模板填写日期、业务类别、摘要和金额。普通类别的借贷科目和现金流量行次可以留空。支持 XLSX 或 UTF-8 CSV。'
+    ? '按模板填写日期、业务类别、摘要和金额。普通类别的借贷科目和现金流量行次可以留空。支持 XLSX、UTF-8 CSV 和同列序的文字版 PDF。'
     : restore
       ? '备份将恢复为独立账套，当前账套不会被覆盖。'
-      : '选择与本工具表式相同的 XLSX 文件。可单表或多表导入，按行次读取。合计和公式结果需完整，空白金额视为零。导入后请核对并保存期初。'
-  const accept = restore ? '.json' : flow ? '.xlsx,.csv' : '.xlsx'
+      : '支持多选 XLSX 和文字版 PDF，单位为元。默认取季末余额与本年累计数。若只有单季数，请选「逐季汇总」，并从第一季度起连续选择文件。扫描件请先转为文字版。'
+  const accept = restore ? '.json' : flow ? '.xlsx,.csv,.pdf' : '.xlsx,.pdf'
   modal(
     restore ? '恢复账套' : flow ? '导入账目流水' : '导入往期报表',
     `<div class="stack"><p>${note}</p>
-  ${flow ? btn('template', '下载流水模板', 'Download', 'light') : restore ? '' : field('数据期间', `<select name="source"><option value="prior">${monthLabel(prior)} · 上期报表</option>${jan ? '' : '<option value="year">上年全年 · 利润表及现金流量表</option>'}</select>`)}
-  <input type="file" name="file" accept="${accept}" required></div>`,
+  ${flow ? btn('template', '下载流水模板', 'Download', 'light') : restore ? '' : field('数据期间', `<select name="source"><option value="prior">${monthLabel(prior)} · 上期${+prior.slice(-2) % 3 === 0 ? '（含第' + quarterNumber(prior) + '季度）' : ''}</option>${jan ? '' : '<option value="year">上年全年 · 利润表及现金流量表</option>'}${standard.id === 'general' ? [1, 2, 3, 4].map((q) => option('compare' + q, +book.start.slice(0, 4) - 1 + ' 年第 ' + q + ' 季度 · 同期比较')).join('') : ''}</select>`)}
+  ${!restore && !flow ? field('利润表和现金流量表取数方式', '<select name="basis"><option value="auto">自动 · 读取本年累计</option><option value="chain">逐季汇总 · 从第一季度开始</option><option value="ytd">确认「本期金额」为年初至期末累计数</option></select>') : ''}
+  <input type="file" name="file" ${!flow && !restore ? 'multiple' : ''} accept="${accept}" required></div>`,
     '读取并核对',
     async (form) => {
       const file = form.elements.file.files[0]
@@ -564,7 +608,7 @@ function importDialog(kind) {
           },
         )
       } else if (flow) {
-        const rows = await importRows(file, book.start)
+        const rows = await importRows(file, book.start, standard)
         check(rows.length, '没有找到流水，请检查文件')
         const key = (e) => JSON.stringify([e.date, e.desc, e.amount, e.d, e.k, e.cf])
         const seen = new Set(book.entries.map(key))
@@ -603,17 +647,28 @@ function importDialog(kind) {
           },
         )
       } else {
-        const res = await importForms(file, book.start, draft, form.elements.source.value === 'year')
+        const res = await importForms(
+          [...form.elements.file.files],
+          book.start,
+          draft,
+          {
+            period: form.elements.source.value,
+            ytd: form.elements.basis.value === 'ytd',
+            chain: form.elements.basis.value === 'chain',
+          },
+          standard,
+        )
         modal(
           '确认导入期初',
-          `<p>来源单位　${esc(res.company || '未识别，请核对文件')}<br>目标账套　${esc(book.name)}<br>报表期间　${res.target}</p>
-        ${notice('将替换以下栏目中的待保存数据：' + res.found.map((k) => labels[k]).join('、') + '。其余栏目保持不变。', true)}`,
+          `<p>来源单位　${esc(res.company || '未识别，请核对文件')}<br>目标账套　${esc(book.name)}<br>报表期间　${esc(res.target)} · ${standard.label}</p>
+        <div class="review"><table>${res.review.map(([k, label, v]) => `<tr><td>${esc(k)}</td><td>${esc(label)}</td><td>${money(v)}</td></tr>`).join('')}</table></div>
+        ${notice('将替换以下栏目中的待保存数据：' + res.found.map((k) => labels[k] || '同期比较').join('、') + '。其余栏目保持不变。', true)}`,
           '填入期初',
           () => {
             calculate({ ...book, open: res.open, entries: [] }, book.start)
             draft = res.open
             dirty = true
-            openKey = res.found[0]
+            openKey = labels[res.found[0]] ? res.found[0] : 'b'
             dialog.close()
             render()
           },
@@ -623,6 +678,7 @@ function importDialog(kind) {
   )
 }
 function render() {
+  standard = schema(book)
   result = calculate(book)
   root.innerHTML = shell()
   $('#content').innerHTML = [
@@ -688,6 +744,10 @@ function act(action) {
     case 'year':
       if (i >= 1900 && i <= 2199) changePeriod(i)
       break
+    case 'quarter':
+      if (tab < 3) tab = 3
+      period(k, 'quarter')
+      break
     case 'month':
       period(k)
       break
@@ -715,9 +775,9 @@ function act(action) {
       )
       break
     case 'template':
-      return exportRows([], '账目流水导入模板')
+      return exportRows([], '账目流水导入模板', standard)
     case 'rows':
-      return exportRows(result.rows, book.name + '_' + book.period + '_账目流水')
+      return exportRows(result.rows, book.name + '_' + book.period + '_账目流水', standard)
     case 'uploadForms':
       readDraft()
       importDialog(cmd)
@@ -757,7 +817,7 @@ function act(action) {
       exportDialog()
       break
     case 'printOne':
-      return print([reports(result, annual)[tab - 3]])
+      return print([reports(result, mode)[tab - 3]])
   }
 }
 document.addEventListener('click', async (e) => {
@@ -791,7 +851,7 @@ root.addEventListener('input', (e) => {
   if (e.target.dataset.key) {
     dirty = true
     $('#draftState').textContent = '尚未保存'
-    if (localOK && !conflict) $('.status').innerHTML = icon('Info',16)+'期初待保存'
+    if (localOK && !conflict) $('.status').innerHTML = icon('Info', 16) + '期初待保存'
     try {
       draft[openKey][e.target.dataset.key] = cents(e.target.value)
       $('#openSummary').innerHTML = openSummary()
@@ -806,8 +866,8 @@ root.addEventListener('change', (e) => {
     range = +value
     render()
   }
-  if (id === 'annual') {
-    annual = value === '1'
+  if (id === 'reportMode') {
+    mode = value
     render()
   }
   if (id === 'filter') {
@@ -822,7 +882,7 @@ window.addEventListener('beforeprint', () => {
       $('#print').textContent = checkIssues().join('，')
       return
     }
-    const forms = reports(result, annual)
+    const forms = reports(result, mode)
     const selected = tab >= 3 && tab <= 5 ? [forms[tab - 3]] : forms
     $('#print').innerHTML = selected.map((f) => paper(f, book.name)).join('')
   }

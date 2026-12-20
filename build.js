@@ -1,11 +1,24 @@
 import { build } from 'esbuild'
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs'
 const read = (p) => readFileSync(p, 'utf8')
+const mapDir = 'node_modules/pdfjs-dist/cmaps/'
+const cmaps = Object.fromEntries(
+  readdirSync(mapDir)
+    .filter((n) => n.includes('GB') && n.endsWith('.bcmap'))
+    .map((n) => [n.slice(0, -6), readFileSync(mapDir + n).toString('base64')]),
+)
 const js = (
-  await build({ entryPoints: ['src/app.js'], bundle: true, write: false, minify: true, target: 'es2021' })
+  await build({
+    entryPoints: ['src/app.js'],
+    bundle: true,
+    write: false,
+    minify: true,
+    target: 'es2022',
+    define: { 'import.meta.url': '"file:///pdfjs/"', __GB_MAPS__: JSON.stringify(cmaps) },
+  })
 ).outputFiles[0].text
 const excel = read('node_modules/exceljs/dist/exceljs.min.js').replace(/\/\/# sourceMappingURL=.*$/m, '')
-const licenses = ['lucide', 'exceljs']
+const licenses = ['lucide', 'exceljs', 'pdfjs-dist', 'pdfjs-dist/cmaps']
   .map((k) => k + '\n' + read('node_modules/' + k + '/LICENSE'))
   .join('\n')
 mkdirSync('dist', { recursive: true })
@@ -19,5 +32,5 @@ writeFileSync(
 <body><div id="app"></div><dialog></dialog><div id="toast" role="status"></div><div id="print"></div>
 <noscript>请使用支持 JavaScript 的现代浏览器打开。</noscript>
 <!--${licenses.replaceAll('--', '—')}-->
-<script>${excel.replace(/<\/script/gi, '<\\/script')}</script><script>${js}</script></body></html>`,
+<script>${excel.replace(/<\/script/gi, '<\\/script')}</script><script>${js.replace(/<\/script/gi, '<\\/script')}</script></body></html>`,
 )

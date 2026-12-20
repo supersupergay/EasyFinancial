@@ -47,7 +47,7 @@ import {
   Save,
   BriefcaseBusiness,
 } from 'lucide'
-import { money, direction, accounts, totals } from './model.js'
+import { money, direction, accounts, totals, schema } from './model.js'
 const icons = {
   LayoutDashboard,
   ArrowRightLeft,
@@ -127,9 +127,9 @@ export const mark = `<svg width="36" height="36" viewBox="0 0 36 36" aria-hidden
 export const monthLabel = (m) => m.slice(0, 4) + '年' + m.slice(5) + '月'
 const palette = ['#3269f6', '#19b69a', '#ffa447', '#8c72ef', '#54bdf2', '#8c9ab8']
 const metrics = [
-  ['本月收入', 'TrendingUp', '#3269f6', (r) => r.income, '本月实际流入的货币资金，含筹资及投资收款'],
-  ['本月支出', 'TrendingDown', '#f38b31', (r) => r.out, '本月实际流出的货币资金，含筹资及投资付款'],
-  ['净利润', 'ChartColumn', '#0caf92', (r) => r.monthP[32], '本月利润表第 32 行'],
+  ['本月收入', 'TrendingUp', '#3269f6', (r) => r.income, '本月实际流入的现金，含筹资及投资收款'],
+  ['本月支出', 'TrendingDown', '#f38b31', (r) => r.out, '本月实际流出的现金，含筹资及投资付款'],
+  ['净利润', 'ChartColumn', '#0caf92', (r) => r.net, '本月利润表净利润'],
   ['货币资金', 'Wallet', '#8960ec', (r) => r.b[1], '期末资产负债表第 1 行'],
 ]
 function points(values, x, y, w, h, scale) {
@@ -211,6 +211,7 @@ export function trend(history) {
   </div>`
 }
 function donut(r) {
+  const { accounts } = schema(r)
   if (!r.out) return empty('本月暂无支出')
   const group = {}
   for (const e of r.rows) {
@@ -240,14 +241,14 @@ export function charts(r, count) {
   <div class="chartbody">${trend(r.history.slice(-count))}</div></article>
   <article class="panel chart"><div class="row"><h2>支出构成</h2><span class="muted">本月</span></div><div class="chartbody">${donut(r)}</div></article></section>`
 }
-export function ledger(rows, all = false) {
+export function ledger(rows, all = false, accountNames = accounts) {
   if (!rows.length) return empty('暂无符合条件的流水', btn('add', '新增流水', 'Plus', 'light'))
   return `<div class="scroll"><table class="table"><thead><tr><th>日期</th><th>摘要</th><th>业务类别</th><th>借方科目</th><th>贷方科目</th><th class="num">金额（元）</th>${all ? '<th>操作</th>' : ''}</tr></thead><tbody>${rows
     .map(({ e, i }) => {
       const dir = direction(e) * e.amount
       return `<tr data-act="edit:${i}"><td>${esc(e.date)}</td><td><button type="button" class="summary" title="${esc(e.desc)}">${esc(e.desc || e.type)}</button></td>
       <td><span class="tag ${dir > 0 ? 'in' : dir < 0 ? 'out' : 'non'}">${esc(e.type)}</span></td>
-      <td>${esc(accounts[e.d])}</td><td>${esc(accounts[e.k])}</td>
+      <td>${esc(accountNames[e.d])}</td><td>${esc(accountNames[e.k])}</td>
       <td class="num value ${dir > 0 ? 'up' : dir < 0 ? 'down' : ''}">${dir > 0 ? '+' : ''}${money(dir || e.amount)}</td>
       ${all ? `<td>${btn('edit:' + i, '', 'Pencil', 'plain', '编辑')}${btn('delete:' + i, '', 'Trash2', 'plain red', '删除')}</td>` : ''}</tr>`
     })
@@ -255,18 +256,20 @@ export function ledger(rows, all = false) {
 }
 export function paper(f, company) {
   const { title, code, date, headers, rows } = f
-  const bs = headers.length === 8
-  return `<div class="paper ${bs ? 'bs' : ''}"><h3>${title}</h3><div class="code">${code}</div>
+  const bs = title === '资产负债表'
+  return `<div class="paper ${bs ? 'bs' : ''} ${f.general ? 'general cols' + headers.length : ''}"><h3>${title}</h3><div class="code">${code}</div>
   <div class="meta"><span>编制单位：${esc(company)}</span><span>${date}</span><span>单位：元</span></div>
   <table><thead><tr>${headers.map((s) => '<th>' + s + '</th>').join('')}</tr></thead><tbody>${rows
     .map(
-      (r) =>
+      (r, index) =>
         '<tr>' +
         r
           .map((v, j) => {
-            const total = totals[bs ? 'b' : title === '利润表' ? 'p' : 'c'].includes(r[j < 4 ? 1 : 5])
-            const val = typeof v === 'number' && j % 4 >= 2 ? money(v) : v
-            return `<td class="${total ? 'total' : ''} ${String(val).length > 14 && j % 4 >= 2 ? 'tiny' : ''}">${val}</td>`
+            const total = f.general
+              ? f.bold[index][bs && j >= 3 ? 1 : 0]
+              : totals[bs ? 'b' : title === '利润表' ? 'p' : 'c'].includes(r[j < 4 ? 1 : 5])
+            const val = typeof v === 'number' && (f.general || j % 4 >= 2) ? money(v) : v
+            return `<td class="${total ? 'total' : ''} ${String(val).length > (f.general ? 12 : 14) && typeof v === 'number' ? 'tiny' : ''}">${val}</td>`
           })
           .join('') +
         '</tr>',
