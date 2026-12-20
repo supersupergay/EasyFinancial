@@ -214,7 +214,8 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         profit = tax_rows([[k,'234.56',0] for k in ['一、营业收入','二、营业利润','三、利润总额','四、净利润']])
         profit += tax_rows([['（一）持续经营净利润','234.56',0],['（二）终止经营净利润',0,0]])
         cash = tax_rows([[k,v,0] for k,v in [
-            ('销售商品、提供劳务收到的现金','234.56'),('经营活动产生的现金流量净额','234.56'),
+            ('销售商品、提供劳务收到的现金','200.00'),('收到的其他与经营活动有关的现金','40.56'),
+            ('支付的其他与经营活动有关的现金','6.00'),('经营活动产生的现金流量净额','234.56'),
             ('投资活动产生的现金流量净额',0),('筹资活动产生的现金流量净额',0),
             ('五、现金及现金等价物净增加额','234.56'),('加：期初现金及现金等价物余额','1,000.00'),
             ('六、期末现金及现金等价物余额','1,234.56')]])
@@ -246,6 +247,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         upload('uploadForms',tax_file,basis='ytd')
         click('saveOpen')
         assert active()['open']['lp']['1']==23456 and active()['open']['lc']['34']==100000
+        assert active()['open']['lc']['3']==4056 and active()['open']['lc']['8']==600
         # Real PDF import of an annual loss. Prior-year figures must stay in the other column.
         annual=Path(tmp)/'annual.pdf'
         def annual_profit(continuing):

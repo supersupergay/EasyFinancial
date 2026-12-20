@@ -368,3 +368,51 @@ for (const id of ['general', 'small']) {
     assert.throws(parse, /现金流量表.*明细合计不符/)
   })
 }
+
+test('会企现金流量表兼容六项其他收付的不同写法，按活动类别和方向分别取数', () => {
+  const cash = [
+    ['现金流量表', '2025年度'],
+    ['项目', '本期金额', '上期金额'],
+    ['收到的其他与经营活动有关的现金', '40.56', 99],
+    ['支付的其他与经营活动有关的现金', 6, 99],
+    ['经营活动产生的现金流量净额', '34.56', 0],
+    ['收到的其它与投资活动有关的现金', 12, 0],
+    ['支付的其他与投资活动相关的现金', 17, 0],
+    ['投资活动产生的现金流量净额', -5, 0],
+    ['收到的其他与筹资活动有关的现金', 30, 0],
+    ['支付的其他与筹资活动有关的现金', 10, 0],
+    ['筹资活动产生的现金流量净额', 20, 0],
+    ['现金及现金等价物净增加额', '49.56', 0],
+    ['期初现金及现金等价物余额', 100, 0],
+    ['期末现金及现金等价物余额', '149.56', 0],
+  ]
+  const parse = () => parseStatements([cash], '2026-04', opening(), { period: 'year' }, general)
+  const { open, adjustments } = parse()
+  assert.deepEqual(adjustments, [])
+  assert.deepEqual(
+    [3, 8, 15, 20, 25, 29].map((i) => open.lc[i]),
+    [4056, 600, 1200, 1700, 3000, 1000],
+  )
+  assert.equal(general.full('c', open.lc)[35], 14956)
+  cash.push(['收到其他与经营活动有关的现金', '40.56', 0])
+  assert.throws(parse, /报表项目重复/)
+  cash.pop()
+  cash[2][0] = '收到的其他与经营活动无关的现金'
+  assert.throws(parse, /无法识别带金额的项目/)
+})
+
+test('小企业现金流量表兼容其他收付的别名并保留行次检查', () => {
+  const b = createBook('示例甲', '2025-01', 'small')
+  b.period = '2025-12'
+  b.entries = [entry('政府补助', '2025-02-01', '', 2500), entry('办公费用', '2025-03-01', '', 1000)]
+  const cash = sheets(b, 'year')[2]
+  const incoming = cash.find((r) => r[1] === 2)
+  incoming[0] = '收到的其他与经营活动有关的现金'
+  cash.find((r) => r[1] === 6)[0] = '支付的其他与经营活动有关的现金'
+  const parse = () => parseStatements([cash], '2026-01', opening())
+  const { open } = parse()
+  assert.equal(open.lc[2], 2500)
+  assert.equal(open.lc[6], 1000)
+  incoming[1] = 6
+  assert.throws(parse, /行次不符/)
+})
