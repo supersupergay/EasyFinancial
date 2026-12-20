@@ -1,0 +1,36 @@
+# 本地密钥与环境配置
+.env
+.env.*
+!.env.example
+/secrets/
+*.key
+*.pem
+*.pfx
+
+# 私有账本、原始单据和生成的报表
+/data/
+/imports/
+/exports/
+/backups/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+~$*
+
+# 本地开发环境与构建产物
+.idea/
+.vscode/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+dist/
+build/
+coverage/
+*.log
+.DS_Store
+Thumbs.db
