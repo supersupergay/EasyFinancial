@@ -1,3 +1,4 @@
+import { general } from './general.js'
 import { check, cents, shift, pad, titles, small, combine } from './model.js'
 const radicals = {
   '⻓': '长',
@@ -112,65 +113,253 @@ function pdfSection(lines, heads, left, right) {
       (row) => row[0] || row.slice(1).filter(Boolean).length > 1 || row.slice(1).some((v) => v.includes('.')),
     )
 }
-export function pdfTables(pages) {
-  const sheets = []
-  let current
-  for (const lines of pages) {
-    const h = lines.findIndex((line) =>
-      /期末余额|本期金额|本年累计|本季度金额|本月金额|日期业务类别摘要金额/.test(clean(line.text)),
-    )
-    check(h >= 0, '未识别 PDF 表头，请检查表式、文字层及分页')
-    const header = lines[h]
-    if (clean(header.text).includes('日期业务类别摘要金额')) {
-      const rows = ledgerRows(lines, h)
-      if (!current) {
-        sheets.push(rows)
-        current = rows
-      } else current.push(...rows.slice(1))
-      continue
-    }
-    const bs = clean(header.text).includes('期末余额')
-    const meta = lines.slice(0, h).flatMap((l) => l.parts.map((p) => clean(p.t)))
-    const title = titleOf(meta.join(' '))
-    const heads = header.parts.filter((p) =>
-      /^(?:行次|行号|期末余额|年初余额|上年年末余额|上年末余额|(?:本|上).*(?:金额|发生额|累计数|数))$/.test(
-        clean(p.t),
-      ),
-    )
-    check(
-      heads.length >= (bs ? 4 : 2) && (!bs || heads.length % 2 === 0),
-      'PDF 金额列未能分离，请使用与报表对应的 Excel',
-    )
-    const count = bs ? heads.length / 2 : heads.length
-    const split = bs
-      ? center(heads[count - 1]) + (center(heads[count - 1]) - center(heads[count - 2])) / 2
-      : Infinity
-    const labels = heads.map((p) => clean(p.t))
-    const rows = []
-    const headers = [bs ? '资产' : '项目', ...labels.slice(0, count)]
-    if (bs) headers.push('负债和所有者权益', ...labels.slice(count))
-    const data = lines.slice(h + 1).filter((l) => l.y > header.y + header.parts[0].height * 0.85)
-    for (const side of bs ? [0, 1] : [0]) {
-      const group = heads.slice(side * count, (side + 1) * count)
-      const section = pdfSection(data, group, side ? split : 0, side ? Infinity : split)
-      for (const r of section) rows.push(side ? [...Array(count + 1).fill(''), ...r] : r)
-    }
-    if (
-      current &&
-      (title < 0 || titleOf(current[0].join(' ')) === title) &&
-      current[1].join('|') === headers.join('|')
-    ) {
-      check(title < 0 || meta.join('') === current[0].join(''), '同类报表的期间或单位不同，请分开导入')
-      current.push(...rows)
-    } else {
-      check(title >= 0, '缺少 PDF 报表名称')
-      current = [meta, headers, ...rows]
-      sheets.push(current)
+// Keep the horizontal position of each printed column, even when PDF.js
+// joins neighbouring cells or the issuer wraps the text onto several lines.
+const columnNames = new Map()
+function aliases(name, ...variants) {
+  for (const word of [name, ...variants]) columnNames.set(word, name)
+}
+aliases('期末余额', '期末数', '期末金额')
+aliases('上年年末余额', '上年末余额', '上年年末数', '上年末数')
+aliases('年初余额', '年初数', '年初金额')
+aliases(
+  '本年累计金额',
+  '本年累计数',
+  '本年累计',
+  '本年累计发生额',
+  '本年累积数',
+  '本年年初至报告期末',
+  '年初至报告期末',
+)
+aliases('本期金额', '本期发生额', '本期数')
+aliases('上期金额', '上期发生额', '上期数')
+aliases('行次', '行号')
+aliases('附注')
+for (const word of [
+  '本季度',
+  '本季',
+  '本月',
+  '本年',
+  '上年',
+  '上年同期',
+  '上年累计',
+  '上年同期累计',
+  '上季度',
+  '上月',
+]) {
+  aliases(word + '金额', word + '发生额', word + '数')
+}
+const columnWords = [...columnNames.keys()]
+// Typical tax forms print the first and second halves of each balance heading
+// on different baselines, with no space between adjacent columns.
+const headerTokens = [
+  ...columnWords,
+  '上年年末',
+  '上年末',
+  '年初',
+  '期末',
+  '余额',
+  '本期',
+  '上期',
+  '金额',
+  '发生额',
+].sort((a, b) => b.length - a.length)
+const headerChars = new Set(columnWords.join('') + '项目资产负债和所有者权益(或股东)')
+function headerCells(line) {
+  const chars = []
+  for (const p of line.parts) {
+    const t = clean(p.t)
+    for (let i = 0; i < t.length; i++) {
+      if (!headerChars.has(t[i])) return null
+      chars.push({ x: p.x + (i * p.w) / t.length, w: p.w / t.length, t: t[i], height: p.height })
     }
   }
+  const cells = []
+  const text = chars.map((c) => c.t).join('')
+  for (let i = 0; i < chars.length; ) {
+    const word = headerTokens.find((w) => text.startsWith(w, i))
+    let j = i + (word?.length || 1)
+    if (!word) {
+      while (
+        j < chars.length &&
+        chars[j].x - chars[j - 1].x - chars[j - 1].w < chars[j].height &&
+        !headerTokens.some((w) => text.startsWith(w, j))
+      )
+        j++
+    }
+    const start = chars[i],
+      end = chars[j - 1]
+    cells.push({ ...start, t: text.slice(i, j), w: end.x + end.w - start.x })
+    i = j
+  }
+  return cells
+}
+function statementHeader(lines) {
+  const cells = lines.map(headerCells)
+  for (let start = 0; start < lines.length; start++) {
+    const columns = []
+    let best
+    for (let j = start; j < start + 4 && cells[j]?.length; j++) {
+      for (const p of cells[j]) {
+        const above = columns.find(
+          (q) =>
+            q.line < j &&
+            Math.abs(center(q) - center(p)) <=
+              Math.max(q.height * 1.4, Math.abs(q.w - p.w) / 2 + q.height * 0.5) &&
+            columnWords.some((w) => w.startsWith(q.t + p.t)),
+        )
+        if (above) {
+          if (p.w > above.w) Object.assign(above, { x: p.x, w: p.w })
+          above.t += p.t
+          above.line = j
+        } else columns.push({ ...p, line: j })
+      }
+      const heads = columns
+        .filter((p) => columnNames.has(p.t))
+        .sort((a, b) => a.x - b.x)
+        .map((p) => ({ ...p, t: columnNames.get(p.t) }))
+      const names = heads.map((p) => p.t)
+      const bs = names.includes('期末余额')
+      if (bs) {
+        const half = names.length / 2
+        if (
+          !Number.isInteger(half) ||
+          !names.some((t) => /年.*余额/.test(t)) ||
+          names.slice(0, half).join('|') !== names.slice(half).join('|')
+        )
+          continue
+      } else if (!names.some((t) => t.startsWith('本')) || names.filter((t) => t.endsWith('金额')).length < 2)
+        continue
+      best = { start, end: j, heads, bs }
+    }
+    if (best) return best
+  }
+}
+function companyOf(meta) {
+  return meta
+    .join('')
+    .match(/编制单位:?(.*?)(?=报送日期|申报日期|打印日期|税款所属期|纳税人识别号|单位:|\d{4}年|$)/)?.[1]
+}
+function sameStatement(oldMeta, meta) {
+  const first = periodInfo(oldMeta.join('')),
+    next = periodInfo(meta.join(''))
+  const company = companyOf(meta)
+  check(!/万元|千元|百万元|亿元|美元|港元/.test(meta.join('')), '续页请使用人民币元')
+  return (
+    (!next.end || (first.end === next.end && first.quarter === next.quarter && first.ytd === next.ytd)) &&
+    (!company || companyOf(oldMeta) === company)
+  )
+}
+function continuation(lines, previous) {
+  if (!previous) return false
+  const kind = ['b', 'p', 'c'][previous.title]
+  const items = new Set([small, general].flatMap((s) => s.names[kind].slice(1).map(label)))
+  return lines.some((l) => l.parts.some((p) => numeric(p.t)) && l.parts.some((p) => items.has(label(p.t))))
+}
+export function pdfTables(pages, options = {}) {
+  const sheets = []
+  let previous, ledger
+  for (const [index, lines] of pages.entries()) {
+    try {
+      check(lines.length, '无可识别文字，请使用文字版 PDF 或 Excel。扫描件请先离线识别文字')
+      const h = lines.findIndex((l) => clean(l.text).includes('日期业务类别摘要金额'))
+      if (h >= 0) {
+        check(!previous && options.type !== 'forms', '这是账目流水，请通过「账目流水 → 导入流水」导入')
+        const rows = ledgerRows(lines, h)
+        if (!ledger) {
+          sheets.push(rows)
+          ledger = rows
+        } else {
+          check(ledger[0].join('|') === rows[0].join('|'), '流水续页列序与首页不同')
+          ledger.push(...rows.slice(1))
+        }
+        continue
+      }
+      const header = statementHeader(lines)
+      // On a continuation page, stop metadata at the first amount row.
+      // Concatenated numbers such as 10.00 and 99.00 can look like dates.
+      const firstRow = header ? -1 : lines.findIndex((l) => l.parts.some((p) => numeric(p.t)))
+      const meta = lines
+        .slice(0, header?.start ?? (firstRow < 0 ? lines.length : firstRow))
+        .flatMap((l) => l.parts.map((p) => clean(p.t)))
+      const text = meta.join('')
+      const title = titleOf(text)
+      if (options.balanceOnly && title > 0) {
+        previous = undefined
+        continue
+      }
+      if (
+        options.type !== 'ledger' &&
+        !header &&
+        title < 0 &&
+        !previous &&
+        !ledger &&
+        pages.length > 1 &&
+        /封面|目录|报送回执|财务报表报送与信息采集|^财务报表$/.test(text) &&
+        !/\d+\.\d{2}/.test(text)
+      ) {
+        options.skipped?.push(index + 1)
+        continue
+      }
+      check(
+        !ledger && options.type !== 'ledger',
+        title >= 0 || header
+          ? '这是财务报表，请通过「期初数据 → 导入往期报表」导入'
+          : '流水 PDF 需按模板提供日期、业务类别、摘要、金额。银行对账单请先分类整理',
+      )
+      if (!header) {
+        check(
+          (title < 0 || title === previous?.title) &&
+            !/期末余额|本期金额|本年累计|发生额/.test(text) &&
+            continuation(lines, previous),
+          (titles[title] || '') + '未识别 PDF 表头。请检查金额列能否复制，或改用保留原表列名的 Excel',
+        )
+      }
+      const { heads, bs } = header || previous.header
+      const count = bs ? heads.length / 2 : heads.length
+      const names = heads.map((p) => p.t)
+      const headers = [bs ? '资产' : '项目', ...names.slice(0, count)]
+      if (bs) headers.push('负债和所有者权益', ...names.slice(count))
+      if (previous && (title < 0 || previous.title === title)) {
+        check(previous.sheet[1].join('|') === headers.join('|'), '续页表头与上一页不一致，请核对金额列')
+        check(sameStatement(previous.sheet[0], meta), '同类报表的期间或单位不同，请分开导入')
+        if (header) previous.header = header
+      } else {
+        check(title >= 0, '缺少 PDF 报表名称，请保留资产负债表、利润表或现金流量表标题')
+        check(bs === (title === 0), '报表标题与金额列不匹配')
+        const sheet = [meta, headers]
+        previous = { sheet, header, title }
+        sheets.push(sheet)
+      }
+      const split = bs
+        ? center(heads[count - 1]) + (center(heads[count - 1]) - center(heads[count - 2])) / 2
+        : Infinity
+      const data = header ? lines.slice(header.end + 1) : lines.slice(firstRow)
+      for (const side of bs ? [0, 1] : [0]) {
+        const group = heads.slice(side * count, (side + 1) * count)
+        const section = pdfSection(data, group, side ? split : 0, side ? Infinity : split)
+        for (const r of section) previous.sheet.push(side ? [...Array(count + 1).fill(''), ...r] : r)
+      }
+    } catch (err) {
+      throw Error('第 ' + (index + 1) + ' 页 · ' + err.message)
+    }
+  }
+  check(
+    sheets.length,
+    options.balanceOnly
+      ? '未找到资产负债表，请检查文件或调整导入范围'
+      : '未找到财务报表或流水，请选择包含明细和金额列的文件',
+  )
   return sheets
 }
 function periodInfo(text) {
+  // The submission date often falls in a later quarter, even in a different year.
+  const compact = clean(text)
+  const tax = compact.match(
+    /(?:税款|税收)?所属期(?:间|起止)?:?((?:\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?)(?:至|~|—|-)(?:\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?))/,
+  )
+  if (tax) text = tax[1]
+  else text = text.replace(/(?:报送|申报|打印)日期:?\s*\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?/g, '')
   const quarter = text.match(/(\d{4})年?第?([一二三四1-4])季/)
   if (quarter) {
     const n = Number(quarter[2]) || '一二三四'.indexOf(quarter[2]) + 1
@@ -292,6 +481,7 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
       )
     found.add(key)
   }
+  if (source.balanceOnly) check(!compare && !previousYear, '仅导入资产负债表时，数据期间请选择「上期」')
   if (source.chain) check(!compare && +target.slice(-2) % 3 === 0, '逐季汇总仅用于季末或年末的累计数据')
   for (const sheet of sheets) {
     const h = sheet.findIndex(
@@ -305,7 +495,8 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
       .map(clean)
     const text = meta.join(' ')
     const index = titleOf(text)
-    if (index < 0 || ((previousYear || compare) && index === 0)) continue
+    if (index < 0 || (source.balanceOnly && index !== 0) || ((previousYear || compare) && index === 0))
+      continue
     const kind = ['b', 'p', 'c'][index],
       name = titles[index]
     check(h >= 0, name + ' 未识别到表头')
@@ -318,10 +509,7 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
         (source.chain && info.end < target && info.end.slice(0, 4) === target.slice(0, 4)),
       '请提供截止 ' + target + ' 的' + name + '，实际识别为 ' + (info.end || '期间不明'),
     )
-    const company = meta
-      .find((v) => v.startsWith('编制单位:'))
-      ?.slice(5)
-      ?.split(/\d{4}年|单位:/)[0]
+    const company = companyOf(meta)
     if (company) companies.add(company)
     const header = sheet[h].map(clean)
     const col = (regex) => header.findIndex((v) => regex.test(v))
@@ -355,7 +543,13 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
       if (ytd > 0) columns.push(['y' + kind, ytd])
     }
     for (const [key, column] of columns) {
-      check(column > 0, name + ' 缺少' + (index ? '本年累计金额。请勿将单季数当作累计数' : '期末或年初余额'))
+      check(
+        column > 0,
+        index
+          ? name +
+              '未列本年累计金额。若「本期金额」为单季数，请从第一季度起逐季汇总。若已是累计数，请确认取数方式。也可仅导入资产负债表。'
+          : name + '缺少期末或年初余额',
+      )
       accept(key, kind, readColumn(sheet, h, kind, column, standard))
     }
   }
@@ -376,7 +570,12 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     }
     accept(previousYear || jan ? 'l' + kind : kind, kind, total)
   }
-  check(found.size, '未找到对应报表，请核对文件类型、报表名称及期间')
+  check(
+    found.size,
+    source.balanceOnly
+      ? '未找到资产负债表，请检查文件或调整导入范围'
+      : '未找到对应报表，请核对文件类型、报表名称及期间',
+  )
   check(companies.size <= 1, '报表的编制单位不一致')
   return {
     open: result,

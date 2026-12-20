@@ -1,0 +1,86 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { opening } from '../src/model.js'
+import { general } from '../src/general.js'
+import { pdfTables, parseStatements } from '../src/tables.js'
+
+function line(y, ...cells) {
+  const parts = cells.map(([mid, t]) => {
+    const w = t.length * 8
+    return { x: mid - w / 2, w, t, y, height: 8 }
+  })
+  return { y, parts, text: parts.map((p) => p.t).join('') }
+}
+function profit(q, value, company = '示例甲') {
+  const start = String(q * 3 - 2).padStart(2, '0')
+  const end = String(q * 3).padStart(2, '0')
+  return [
+    line(10, [150, '利润表（一般企业）'], [380, '会企02表']),
+    line(
+      24,
+      [100, '税款所属期起止：'],
+      [250, '2025-' + start + '-01 至 2025-' + end + '-' + (q === 1 || q === 4 ? '31' : '30')],
+    ),
+    line(40, [160, '编制单位：' + company + '报送日期：2026-03-24单位：元']),
+    line(52, [240, '本期'], [340, '上期']),
+    line(58, [60, '项　目']),
+    line(64, [240, '发生额'], [340, '发生额']),
+    ...['一、营业收入', '二、营业利润', '三、利润总额', '四、净利润'].map((k, i) =>
+      line(80 + i * 16, [80, k], [245, value], [345, '99.00']),
+    ),
+  ]
+}
+test('会企报表跨行表头、所属期、报送日和上期金额分别处理', () => {
+  const quarterly = ['10.00', '20.01', '30.00', '(5.00)'].map((v, i) => pdfTables([profit(i + 1, v)])[0])
+  const parse = (sheets, source = {}) => parseStatements(sheets, '2026-01', opening(), source, general)
+  assert.throws(() => parse([quarterly[3]]), /未列本年累计/)
+  const comparison = parse([quarterly[3]], { period: 'compare4' })
+  assert.equal(comparison.open.comparisons['2025-Q4'].p[1], -500)
+  const annual = parse(quarterly, { chain: true })
+  assert.equal(annual.open.lp[1], 5501)
+  assert.equal(annual.company, '示例甲')
+  assert.equal(annual.target, '2025-12')
+  assert.throws(() => parse(quarterly.slice(1), { chain: true }), /缺少第 1/)
+  assert.throws(
+    () => parse([...quarterly.slice(0, 3), ...pdfTables([profit(4, '0', '示例乙')])], { chain: true }),
+    /编制单位不一致/,
+  )
+})
+test('资产表合并文字块与上下两行列名按坐标还原，左右金额互不串列', () => {
+  const first = [
+    line(10, [230, '资 产 负 债 表']),
+    line(20, [200, '2025年12月31日']),
+    line(
+      30,
+      [92, '资产期末'],
+      [172, '上年年末'],
+      [334, '负债和所有者权益（或股东权益）期末'],
+      [470, '上年年末'],
+    ),
+    line(40, [100, '余额'], [172, '余额'], [394, '余额'], [470, '余额']),
+    line(60, [35, '货币资金'], [111, '3,210.15'], [190, '0'], [265, '短期借款'], [406, '12.34'], [492, '0']),
+  ]
+  const [sheet] = pdfTables([first])
+  assert.deepEqual(sheet[1], [
+    '资产',
+    '期末余额',
+    '上年年末余额',
+    '负债和所有者权益',
+    '期末余额',
+    '上年年末余额',
+  ])
+  assert.deepEqual(sheet[2], ['货币资金', '3,210.15', '0'])
+  assert.deepEqual(sheet[3], ['', '', '', '短期借款', '12.34', '0'])
+})
+test('识别封面与无表头续页，拒绝陌生页、单位变化和错误入口', () => {
+  const page = profit(1, '10.00')
+  const skipped = []
+  const sheets = pdfTables([[line(10, [200, '财务报表封面'])], page.slice(0, 8), page.slice(8)], { skipped })
+  assert.deepEqual(skipped, [1])
+  assert.equal(parseStatements(sheets, '2025-04', opening(), {}, general).open.p[1], 1000)
+  assert.throws(() => pdfTables([page, [line(10, [100, '未知项目'], [240, '78.00'])]]), /第 2 页.*表头/)
+  assert.throws(() => pdfTables([page, [line(10, [90, '单位：万元']), ...page.slice(8)]]), /人民币元/)
+  assert.throws(() => pdfTables([page, profit(2, '10.00')]), /期间或单位/)
+  assert.throws(() => pdfTables([page], { type: 'ledger' }), /期初数据/)
+  assert.throws(() => pdfTables([page, []]), /第 2 页.*无可识别文字/)
+})

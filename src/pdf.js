@@ -35,7 +35,11 @@ function linesOf(viewport, items) {
     const parts = []
     for (const v of cells.sort((a, b) => a.x - b.x)) {
       const prev = parts.at(-1)
-      if (prev && v.x - prev.x - prev.w < 0.4 * v.height) {
+      // Narrow gutters can place the last digit of an amount right next
+      // to the item name on the opposite half of a balance sheet.
+      const boundary =
+        prev && /^[+-]?[\d,.]+$/.test(prev.t) && /^[\u3400-\u9fff]/.test(v.t) && !/^[年月日]/.test(v.t)
+      if (prev && !boundary && v.x - prev.x - prev.w < 0.4 * v.height) {
         prev.t += v.t
         prev.w = v.x + v.w - prev.x
       } else parts.push({ ...v })

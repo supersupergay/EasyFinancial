@@ -585,7 +585,7 @@ function importDialog(kind) {
     restore ? '恢复账套' : flow ? '导入账目流水' : '导入往期报表',
     `<div class="stack"><p>${note}</p>
   ${flow ? btn('template', '下载流水模板', 'Download', 'light') : restore ? '' : field('数据期间', `<select name="source"><option value="prior">${monthLabel(prior)} · 上期${+prior.slice(-2) % 3 === 0 ? '（含第' + quarterNumber(prior) + '季度）' : ''}</option>${jan ? '' : '<option value="year">上年全年 · 利润表及现金流量表</option>'}${standard.id === 'general' ? [1, 2, 3, 4].map((q) => option('compare' + q, +book.start.slice(0, 4) - 1 + ' 年第 ' + q + ' 季度 · 同期比较')).join('') : ''}</select>`)}
-  ${!restore && !flow ? field('利润表和现金流量表取数方式', '<select name="basis"><option value="auto">自动 · 读取本年累计</option><option value="chain">逐季汇总 · 从第一季度开始</option><option value="ytd">确认「本期金额」为年初至期末累计数</option></select>') : ''}
+  ${!restore && !flow ? field('导入范围与取数方式', '<select name="basis"><option value="auto">自动 · 读取本年累计</option><option value="chain">逐季汇总 · 从第一季度开始</option><option value="ytd">确认「本期金额」为年初至期末累计数</option><option value="balance">仅导入资产负债表 · 保留原利润和现金流数据</option></select>') : ''}
   <input type="file" name="file" ${!flow && !restore ? 'multiple' : ''} accept="${accept}" required></div>`,
     '读取并核对',
     async (form) => {
@@ -654,6 +654,7 @@ function importDialog(kind) {
           {
             period: form.elements.source.value,
             ytd: form.elements.basis.value === 'ytd',
+            balanceOnly: form.elements.basis.value === 'balance',
             chain: form.elements.basis.value === 'chain',
           },
           standard,
@@ -661,6 +662,9 @@ function importDialog(kind) {
         modal(
           '确认导入期初',
           `<p>来源单位　${esc(res.company || '未识别，请核对文件')}<br>目标账套　${esc(book.name)}<br>报表期间　${esc(res.target)} · ${standard.label}</p>
+        ${res.warnings.map((w) => notice(esc(w), true)).join('')}
+        ${form.elements.basis.value === 'balance' ? notice('仅导入资产负债表，利润和现金流量数据保持不变。') : ''}
+        ${form.elements.basis.value === 'ytd' ? notice('已按年初至期末累计数读取，请核实原表「本期金额」未使用单季口径。', true) : ''}
         <div class="review"><table>${res.review.map(([k, label, v]) => `<tr><td>${esc(k)}</td><td>${esc(label)}</td><td>${money(v)}</td></tr>`).join('')}</table></div>
         ${notice('将替换以下栏目中的待保存数据：' + res.found.map((k) => labels[k] || '同期比较').join('、') + '。其余栏目保持不变。', true)}`,
           '填入期初',

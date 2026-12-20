@@ -191,13 +191,67 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.wait_for_selector('dialog #error:not(:empty)')
         assert '无可识别文字' in page.inner_text('#error')
         click('close')
+        # Fictional three-page tax filing. The submission date belongs to the next year.
+        def tax_page(title, code, header, rows):
+            return f"""<section><h3>{title}（适用已执行新金融准则、新收入准则和新租赁准则的一般企业）</h3>
+                <div>会企0{code}表</div>
+                <div>纳税人识别号：测试编号　税款所属期起止：2025-10-01至2025-12-31</div>
+                <div>编制单位：示例甲　报送日期：2026-03-24　单位：元</div>
+                <table><tr>{header}</tr>{rows}</table></section>"""
+        def tax_rows(rows):
+            return ''.join('<tr>'+''.join(f'<td>{c}</td>' for c in row)+'</tr>' for row in rows)
+        balance = tax_rows([
+            ['流动资产：','','','流动负债：','',''],
+            ['货币资金','1,234.56','1,000.00','短期借款',0,0],
+            ['交易性金融资产',0,0,'交易性金融负债',0,0],
+            ['流动资产合计','1,234.56','1,000.00','流动负债合计',0,0],
+            ['非流动资产合计',0,0,'负债合计',0,0],
+            ['','','','实收资本（或股本）','1,000.00','1,000.00'],
+            ['','','','未分配利润','234.56',0],
+            ['','','','所有者权益（或股东权益）合计','1,234.56','1,000.00'],
+            ['资产总计','1,234.56','1,000.00','负债和所有者权益（或股东权益）总计','1,234.56','1,000.00'],
+        ])
+        profit = tax_rows([[k,'234.56',0] for k in ['一、营业收入','二、营业利润','三、利润总额','四、净利润']])
+        cash = tax_rows([[k,v,0] for k,v in [
+            ('销售商品、提供劳务收到的现金','234.56'),('经营活动产生的现金流量净额','234.56'),
+            ('投资活动产生的现金流量净额',0),('筹资活动产生的现金流量净额',0),
+            ('五、现金及现金等价物净增加额','234.56'),('加：期初现金及现金等价物余额','1,000.00'),
+            ('六、期末现金及现金等价物余额','1,234.56')]])
+        pair='<th>期末<br>余额</th><th>上年年末<br>余额</th>'
+        bs_header=f'<th style="width:25%">资　产</th>{pair}<th style="width:25%">负债和所有者权益（或股东权益）</th>{pair}'
+        flow_header='<th style="width:55%">项　目</th><th>本期金额</th><th>上期金额</th>'
+        sample.set_content("""<!doctype html><html lang="zh-CN"><style>body{font-size:13px}
+            section+section{break-before:page}table{width:100%;table-layout:fixed;border-collapse:collapse}
+            td,th{padding:4px;border:1px solid}td{text-align:right}td:first-child,td:nth-child(4){text-align:left}
+            </style>""" + tax_page('资产负债表',1,bs_header,balance)
+            + tax_page('利润表',2,flow_header,profit) + tax_page('现金流量表',3,flow_header,cash)+'</html>')
+        tax_file=Path(tmp)/'tax.pdf'
+        sample.pdf(path=tax_file,format='A4')
+        create('示例甲','2026-01','general')
+        before=active()
+        click('uploadForms')
+        page.set_input_files('[name=file]',tax_file)
+        page.click('dialog [type=submit]')
+        page.wait_for_selector('dialog #error:not(:empty)')
+        assert '累计金额' in page.inner_text('#error'),page.inner_text('#error')
+        assert active()==before
+        page.select_option('[name=basis]','balance')
+        save()
+        page.wait_for_selector('.review')
+        assert '来源单位　示例甲' in page.inner_text('dialog') and '报送日期' not in page.inner_text('dialog')
+        save()
+        click('saveOpen')
+        assert active()['open']['b']['1']==123456 and active()['open']['lp']==before['open']['lp']
+        upload('uploadForms',tax_file,basis='ytd')
+        click('saveOpen')
+        assert active()['open']['lp']['1']==23456 and active()['open']['lc']['34']==100000
         sample.close()
         click('nav:0')
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth')<=390
         assert not errors,errors
         assert not [u for u in requests if not u.startswith('blob:') and u!=url],requests
-        print('通过：三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
+        print('通过：三页税务报送 PDF、跨行表头、仅导入资产负债表、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
     except Exception:
         print(errors, page.locator('body').inner_text()[-400:])
         raise

@@ -181,9 +181,15 @@ function value(cell) {
   check(v == null || ['number', 'string'].includes(typeof v), '存在无法读取的单元格，请粘贴为数值')
   return typeof v === 'string' ? v.trim() : (v ?? '')
 }
-async function read(file) {
+async function read(file, options) {
   check(file && file.size < 10 * 1024 * 1024, '请选择小于 10 MB 的文件')
-  if (/\.pdf$/i.test(file.name)) return pdfTables(await extractPdf(file))
+  if (/\.pdf$/i.test(file.name)) {
+    try {
+      return pdfTables(await extractPdf(file), options)
+    } catch (err) {
+      throw Error(file.name + ' · ' + err.message)
+    }
+  }
   if (/\.csv$/i.test(file.name)) return [parseCSV(await file.text())]
   check(/\.xlsx$/i.test(file.name), '请选择 .xlsx 文件')
   const wb = new ExcelJS.Workbook()
@@ -207,7 +213,7 @@ function amount(v) {
 export async function importRows(file, start, standard = small) {
   const { accounts } = standard
   const byName = Object.fromEntries(Object.entries(accounts).map(([k, v]) => [v, k]))
-  const [rows] = await read(file)
+  const [rows] = await read(file, { type: 'ledger' })
   check(
     rows?.length && fields.slice(0, 4).every((v, j) => rows[0][j] === v),
     '首行应为 日期、业务类别、摘要、金额，请使用流水模板',
@@ -235,6 +241,11 @@ export async function importForms(file, start, open, source, standard = small) {
   const files = Array.isArray(file) ? file : [file]
   check(files.length <= 12, '一次最多导入 12 个文件')
   const sheets = []
-  for (const f of files) sheets.push(...(await read(f)))
-  return parseStatements(sheets, start, open, source, standard)
+  const warnings = []
+  for (const f of files) {
+    const skipped = []
+    sheets.push(...(await read(f, { type: 'forms', skipped, balanceOnly: source?.balanceOnly })))
+    if (skipped.length) warnings.push(f.name + ' 第 ' + skipped.join('、') + ' 页按封面或目录跳过，请核对。')
+  }
+  return { ...parseStatements(sheets, start, open, source, standard), warnings }
 }
