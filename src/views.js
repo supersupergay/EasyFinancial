@@ -158,19 +158,22 @@ function series(id, color, pts, bottom, mini = false) {
     <path d="${d}" stroke="${color}" fill="none" stroke-linecap="round" stroke-width="${mini ? 2 : 2.7}" vector-effect="non-scaling-stroke"/>
     ${mini ? '' : pts.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="4" fill="white" stroke="${color}" stroke-width="2.2"/>`).join('')}`
 }
+const periodNames = { month: '本月', quarter: '本季度', year: '全年' }
 export function cards(r) {
+  const span = periodNames[r.mode]
+  const comparison = { month: '上月', quarter: '上季度', year: '上年' }[r.mode]
   return (
     '<section class="cards">' +
     metrics
       .map(([label, ico, color, get, tip], i) => {
         const v = get(r),
-          prev = r.history.length > 1 ? get(r.history.at(-2)) : 0
+          prev = r.previous ? get(r.previous) : 0
         const pct = prev ? ((v - prev) / Math.abs(prev)) * 100 : null
-        const data = r.history.slice(-10).map(get)
+        const data = (r.mode === 'month' ? r.history.slice(-10) : r.history).map(get)
         const mini = data.length > 1 ? series(i, color, points(data, 2, 3, 92, 30), 43, true) : ''
-        return `<article class="panel stat" style="--accent:${color}" title="${tip}"><div class="stat-label"><span class="symbol">${icon(ico, 19)}</span>${label}</div>
+        return `<article class="panel stat" style="--accent:${color}" title="${tip.replace('本月', span)}"><div class="stat-label"><span class="symbol">${icon(ico, 19)}</span>${label.replace('本月', span)}</div>
     <strong class="${Math.abs(v) >= 1e9 ? 'long' : ''}"><span>¥</span>${money(v)}</strong>
-    <div class="comparison">较上月 <b class="${pct > 0 ? 'up' : pct < 0 ? 'down' : ''}">${pct === null ? '—' : (pct ? icon(pct > 0 ? 'ArrowUp' : 'ArrowDown', 13) : '') + Math.abs(pct).toFixed(1) + '%'}</b></div>
+    <div class="comparison">较${comparison} <b class="${pct > 0 ? 'up' : pct < 0 ? 'down' : ''}">${pct === null ? '—' : (pct ? icon(pct > 0 ? 'ArrowUp' : 'ArrowDown', 13) : '') + Math.abs(pct).toFixed(1) + '%'}</b></div>
     <svg class="spark" viewBox="0 0 96 44" preserveAspectRatio="none">${mini}</svg></article>`
       })
       .join('') +
@@ -212,7 +215,7 @@ export function trend(history) {
 }
 function donut(r) {
   const { accounts } = schema(r)
-  if (!r.out) return empty('本月暂无支出')
+  if (!r.out) return empty(periodNames[r.mode] + '暂无支出')
   const group = {}
   for (const e of r.rows) {
     const cost = -direction(e) * e.amount
@@ -237,9 +240,9 @@ function donut(r) {
 }
 export function charts(r, count) {
   return `<section class="charts"><article class="panel chart"><div class="row"><h2>收支趋势</h2><div class="key">${dot(palette[0])}收入 ${dot('#ff983f')}支出</div>
-  <select aria-label="趋势范围" id="range"><option value="6">近 6 个月</option><option value="12" ${count === 12 ? 'selected' : ''}>近 12 个月</option></select></div>
-  <div class="chartbody">${trend(r.history.slice(-count))}</div></article>
-  <article class="panel chart"><div class="row"><h2>支出构成</h2><span class="muted">本月</span></div><div class="chartbody">${donut(r)}</div></article></section>`
+  ${r.mode === 'month' ? `<select aria-label="趋势范围" id="range"><option value="6">近 6 个月</option><option value="12" ${count === 12 ? 'selected' : ''}>近 12 个月</option></select>` : `<span class="muted">${periodNames[r.mode]} · 按月</span>`}</div>
+  <div class="chartbody">${trend(r.mode === 'month' ? r.history.slice(-count) : r.history)}</div></article>
+  <article class="panel chart"><div class="row"><h2>支出构成</h2><span class="muted">${periodNames[r.mode]}</span></div><div class="chartbody">${donut(r)}</div></article></section>`
 }
 export function ledger(rows, all = false, accountNames = accounts) {
   if (!rows.length) return empty('暂无符合条件的流水', btn('add', '新增流水', 'Plus', 'light'))

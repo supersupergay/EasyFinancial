@@ -19,6 +19,9 @@ import {
   cents,
   pad,
 } from './model.js'
+import { historyLinks, pastReports, showPast } from './history.js'
+import { activity, periodEnd } from './periods.js'
+import { convertDialog, chosenColumns, confirmColumns, clearColumns } from './converter.js'
 import { editableCopy, editReport } from './review.js'
 import { importPeriods, missingReports, parseStatements } from './tables.js'
 import { demo, today, thisMonth, createBook } from './demo.js'
@@ -51,6 +54,8 @@ let state,
   record,
   book,
   result,
+  view,
+  anchor,
   tab = 0,
   mode = 'month',
   standard,
@@ -130,11 +135,14 @@ function update(next, message = '') {
   render()
   if (message) toast(localOK && !conflict ? message : '仅保存在当前页面，请立即备份')
 }
-function resetFilters() {
+function resetFilters(keepPeriod = false) {
   query = ''
   filter = ''
   page = 1
-  mode = 'month'
+  if (!keepPeriod) {
+    mode = 'month'
+    anchor = undefined
+  }
   openKey = 'b'
   draft = null
   dirty = false
@@ -148,9 +156,12 @@ function leave(fn) {
   })
 }
 function go(n) {
-  const activeMode = mode
-  resetFilters()
-  mode = activeMode
+  resetFilters(true)
+  if (n >= 3 && n <= 5 && mode === 'quarter' && !quarterAvailable(book.start, book.period)) {
+    mode = 'month'
+    anchor = book.period
+    toast('账套未覆盖完整季度，已显示季末月报')
+  }
   tab = n
   document.body.classList.remove('menu')
   render()
@@ -160,7 +171,8 @@ function period(m, kind = 'month') {
   check(goodMonth(m) && m >= book.start, '账期不能早于启用月 ' + book.start)
   page = 1
   mode = kind
-  update({ ...book, period: m })
+  anchor = m
+  update({ ...book, period: periodEnd(m, kind) })
 }
 function modal(title, content, submit, action, cls = '') {
   submitAction = action
@@ -195,7 +207,8 @@ function shell() {
   const saved = localOK && !conflict
   return `<div class="shade" data-act="menu"></div><aside>
     <div class="brand">${mark}简财报</div>
-    <nav>${nav.map(([s, i], n) => (section[n] ? '<small>' + section[n] + '</small>' : '') + `<button class="${tab === n ? 'active' : ''}" data-act="nav:${n}">${icon(i, 19)}${s}</button>`).join('')}</nav>
+    <nav>${nav.map(([s, i], n) => (section[n] ? '<small>' + section[n] + '</small>' : '') + `<button class="${tab === n ? 'active' : ''}" data-act="nav:${n}">${icon(i, 19)}${s}</button>`).join('')}<small>工具</small>
+    <button data-act="pdfToExcel">${icon('FileSpreadsheet', 19)}PDF 转 XLSX</button></nav>
     <div class="offline"><div class="shield">${icon('ShieldCheck', 21)}</div><div><b>本地离线运行</b><small>仅在本机保存</small></div></div>
     </aside><div class="workspace"><header class="top">
     ${btn('menu', '', 'Menu', 'plain mobile', '菜单')}
@@ -204,13 +217,47 @@ function shell() {
       ${btn('help', '使用帮助', 'CircleHelp', 'plain help')}</div></header>
     <main>${saved ? '' : notice(conflict ? '另一个窗口已修改账套。当前页面已暂停自动保存，请备份后重新打开。' : '本地存储不可用或空间不足。请在关闭前下载备份，避免丢失。', true)}<div id="content"></div></main></div>`
 }
+function periodTitle() {
+  return mode === 'year'
+    ? book.period.slice(0, 4) + '年'
+    : mode === 'quarter'
+      ? quarterLabel(book.period)
+      : monthLabel(book.period)
+}
 function heading(actions = '') {
-  return `<div class="heading"><div class="row"><h1>${nav[tab][0]}</h1>${tab < 6 && tab !== 2 ? `<button class="period" data-act="period">${icon('CalendarDays', 16)}${tab >= 3 && mode === 'quarter' ? quarterLabel(book.period) : tab >= 3 && mode === 'year' ? book.period.slice(0, 4) + '年' : monthLabel(book.period)}${icon('ChevronDown', 14)}</button>` : ''}</div><div class="actions">${actions}</div></div>`
+  const picker =
+    tab < 6 && tab !== 2
+      ? `<button class="period" data-act="period">${icon('CalendarDays', 16)}${periodTitle()}${icon('ChevronDown', 14)}</button>`
+      : ''
+  const switches =
+    tab < 2
+      ? `<div class="granularity" role="group" aria-label="查看范围">${[
+          ['month', '按月'],
+          ['quarter', '按季'],
+          ['year', '按年'],
+        ]
+          .map(
+            ([k, text]) =>
+              `<button type="button" aria-pressed="${mode === k}" data-act="span:${k}">${text}</button>`,
+          )
+          .join('')}</div>`
+      : ''
+  return `<div class="heading"><div class="row"><h1>${nav[tab][0]}</h1>${picker}${switches}</div><div class="actions">${actions}</div></div>`
+}
+function partialNotice() {
+  if (!view.partial) return ''
+  return (
+    '<div class="partialNotice">' +
+    notice(
+      `账套于 ${monthLabel(book.start)} 启用，收支、净利润和流水仅统计启用后至 ${monthLabel(view.to)} 的记录。期末货币资金包含期初余额。${mode === 'quarter' ? '季报需覆盖完整季度。' : '年报另计已录入的期初累计数。'}`,
+    ) +
+    '</div>'
+  )
 }
 function sortedRows() {
   return book.entries
     .map((e, i) => ({ e, i }))
-    .filter(({ e }) => e.date.startsWith(book.period))
+    .filter(({ e }) => e.date.slice(0, 7) >= view.from && e.date.slice(0, 7) <= view.to)
     .sort((a, b) => b.e.date.localeCompare(a.e.date) || b.i - a.i)
 }
 const addBtn = () => btn('add', '新增流水', 'Plus', 'primary')
@@ -218,14 +265,16 @@ function dashboard() {
   return (
     heading(btn('export', '导出报表', 'Download') + addBtn()) +
     (result.issues.length ? notice(esc(result.issues[0]) + '，请检查期初数据和账目流水。', true) : '') +
-    cards(result) +
-    charts(result, range) +
+    partialNotice() +
+    cards(view) +
+    charts(view, range) +
     `<section class="panel"><div class="paneltitle row"><h2>最近流水</h2>${btn('nav:1', '查看全部 ' + icon('ArrowRight', 15), '', 'link')}</div>${ledger(sortedRows().slice(0, 5), false, standard.accounts)}</section>`
   )
 }
 function transactions() {
   return (
     heading(btn('import', '导入流水', 'Upload') + btn('rows', '导出流水', 'Download') + addBtn()) +
+    partialNotice() +
     `<section class="panel"><div class="filters"><label class="search">${icon('Search', 17)}<input id="query" placeholder="搜索摘要、类别或科目" value="${esc(query)}"></label>
     <select id="filter" aria-label="筛选流水">${['全部流水', '收入', '支出', '非现金'].map((s, i) => option(i, s, +filter)).join('')}</select><div id="count"></div></div><div id="records"></div></section>
     <p class="hint">金额按现金流入（+）和流出（−）显示。非现金业务显示分录金额，点击流水可编辑。</p>`
@@ -254,15 +303,18 @@ function changePeriod(year = +book.period.slice(0, 4)) {
   modal(
     '选择会计期间',
     `<div class="year row">${btn('year:' + (year - 1), '', 'ChevronLeft', 'plain', '上一年')}<b>${year} 年</b>${btn('year:' + (year + 1), '', 'ChevronRight', 'plain', '下一年')}</div>
-  <p class="hint">季报按自然季度汇总，需从季初或更早月份启用。</p><div class="quarters">${[1, 2, 3, 4]
+  <button type="button" class="btn fullYear ${mode === 'year' && book.period === year + '-12' ? 'primary' : 'light'}" data-act="annual:${year}" ${year + '-12' < book.start ? 'disabled' : ''}>${year} 年全年</button>
+  <p class="hint">${tab < 2 ? '按自然季度或全年查看启用后的记录。' : '季报按自然季度汇总，需从季初或更早月份启用。'}</p><div class="quarters">${[
+    1, 2, 3, 4,
+  ]
     .map((q) => {
       const m = year + '-' + pad(q * 3)
-      return `<button type="button" class="btn ${mode === 'quarter' && book.period === m ? 'primary' : 'light'}" data-act="quarter:${m}" ${quarterAvailable(book.start, m) ? '' : 'disabled'}>第${q}季度</button>`
+      return `<button type="button" class="btn ${mode === 'quarter' && book.period === m ? 'primary' : 'light'}" data-act="quarter:${m}" ${(tab < 2 ? m >= book.start : quarterAvailable(book.start, m)) ? '' : 'disabled'}>第${q}季度</button>`
     })
     .join('')}</div>
   <div class="months">${Array.from({ length: 12 }, (_, i) => {
     const m = year + '-' + pad(i + 1)
-    return `<button type="button" data-act="month:${m}" class="btn ${m === book.period ? 'primary' : 'plain'}" ${m < book.start ? 'disabled' : ''}>${i + 1} 月</button>`
+    return `<button type="button" data-act="month:${m}" class="btn ${mode === 'month' && m === book.period ? 'primary' : 'plain'}" ${m < book.start ? 'disabled' : ''}>${i + 1} 月</button>`
   }).join(
     '',
   )}</div><div class="row"><span class="muted">启用于 ${monthLabel(book.start)}</span>${btn('month:' + thisMonth, '回到本月', '', 'link')}</div>`,
@@ -282,7 +334,7 @@ function editEntry(i) {
     old ||
     entry(
       '销售收款',
-      thisMonth === book.period ? today : book.period + '-' + lastDay(book.period),
+      thisMonth >= view.from && thisMonth <= view.to ? today : book.period + '-' + lastDay(book.period),
       '',
       0,
       standard,
@@ -345,8 +397,8 @@ function editEntry(i) {
       page = 1
       query = ''
       filter = ''
-      mode = 'month'
-      update({ ...book, period: row.date.slice(0, 7), entries }, '流水已保存，报表已更新')
+      anchor = row.date.slice(0, 7)
+      update({ ...book, period: periodEnd(anchor, mode), entries }, '流水已保存，报表已更新')
     },
   )
   const form = $('#modalForm').elements
@@ -431,7 +483,7 @@ function help() {
     '使用帮助',
     `<div class="guide"><h3>1　建立账套</h3><p>点击左上方企业名称新建账套。新设企业可从零开始，已有企业请填入启用月之前的报表。年中启用需区分年初和上月末。</p>
   <h3>2　录入本期业务</h3><p>使用业务模板记账，或在自定义分录中选择借贷科目。销售收款一次确认收入和收款，已赊销的货款到账请选择应收回款。复合分录请拆成多笔。税额、折旧、成本和薪酬等需自行核算录入。</p>
-  <h3>3　核对并导出</h3><p>三表随流水更新，净利润自动计入未分配利润。点击报表标题旁的日期选择月份或自然季度。季报按季末余额、本季发生额和年内累计分别列示，12 月可选年报。收支趋势统计实际现金流入流出，净利润采用权责发生制。一般企业可在期初余额中单列受限资金及交易性金融资产中的现金等价物。</p>
+  <h3>3　核对并导出</h3><p>三表随流水更新，净利润自动计入未分配利润。概览与流水可按月、季、年查看，点击日期可选择其他期间。季报按季末余额、本季发生额和年内累计分别列示，12 月可选年报。收支趋势统计实际现金流入流出，净利润采用权责发生制。一般企业可在期初余额中单列受限资金及交易性金融资产中的现金等价物。</p>
   <h3>适用范围</h3><p>一般企业采用财会〔2019〕6 号附件 2 的会企 01、02、03 表，适用于已执行新金融、新收入和新租赁准则的非金融企业。小企业采用财会〔2011〕17 号附录三表。金额以元计，暂不含附注和地区扩展表。请按当地申报要求复核科目、税费及格式。</p>
   ${notice('程序无需联网。账套保存在本机，建议每次结账后通过「数据备份」保存一份副本。')}</div>`,
   )
@@ -500,8 +552,7 @@ function initial() {
     heading(btn('uploadForms', '导入往期报表', 'Upload') + btn('saveOpen', '保存期初', 'Save', 'primary')) +
     `<section class="panel block"><div class="row"><h2>启用期间　${monthLabel(book.start)}</h2><span id="draftState" class="muted">${dirty ? '尚未保存' : '单位：元'}</span></div>
     <p class="hint">截止 ${monthLabel(shift(book.start, -1))}。新设企业可保持零余额。请按原表填入总额及其中项。可直接导入往期年报或季报。</p>
-    ${draft.quarters ? '<p class="hint">已载入当年季报　' + Object.keys(draft.quarters).sort().map(esc).join('、') + '</p>' : ''}
-    ${draft.comparisons ? '<p class="hint">已载入同期比较数据　' + Object.keys(draft.comparisons).map(esc).join('、') + '</p>' : ''}
+    ${historyLinks(pastReports(draft, book.start, standard))}
     <div id="openSummary">${openSummary()}</div>
     <div class="tabs">${list.map((k) => btn('openTab:' + k, title(k), '', key === k ? 'light' : 'plain')).join('')}</div>
     <p class="hint">${desc}${extra ? ' 现金口径为货币资金扣除受限款、加交易性金融资产中的现金等价物。两项明细需手填，已包含在总额内。' : ''} 金额最多两位小数，空白按零处理。</p>
@@ -535,11 +586,11 @@ function periodOptions(long = false) {
 function reportSwitch() {
   return `<select id="reportMode" aria-label="报表类型">${periodOptions()}</select>`
 }
-function checkIssues() {
+function checkIssues(kind = mode) {
   const issues = result.issues.slice()
   if (result.b[1] < 0) issues.push('期末货币资金为负，请核对期初余额及收付款')
   if (result.b[9] < 0) issues.push('期末存货为负，请核对入库和成本结转')
-  if (mode === 'year' && result.lc[standard.end] !== standard.cash(result.y))
+  if (kind === 'year' && result.lc[standard.end] !== standard.cash(result.y))
     issues.push(
       book.period.slice(0, 4) === book.start.slice(0, 4) &&
         (!hasColumn(book.open, 'lc') || !hasColumn(book.open, book.start.endsWith('-01') ? 'b' : 'y'))
@@ -571,25 +622,29 @@ function exportDialog() {
     ${field('报表期间', `<select name="period">${periodOptions(true)}</select>`)}
     ${field('报表范围', '<select name="scope">' + formOptions.map((v, i) => option(i, v, tab >= 3 && tab <= 5 ? tab - 2 : 0)).join('') + '</select>')}
     ${field('导出方式', `<select name="format"><option value="excel">Excel 工作簿（.xlsx）</option>${window.saveReportPdf ? '<option value="pdf">保存 PDF 文件</option>' : ''}<option value="print">打印 / 另存为 PDF</option></select>`)}
-    ${notice('请确认期初、累计及比较数据已填完整，并核对各项余额。未填金额按零处理。一般企业月报、季报缺少上年同期数据时，对应比较栏留空。')}</div>`,
+    ${notice('请确认期初、累计及比较数据已填完整，并核对各项余额。未填金额按零处理。一般企业月报、季报缺少上年同期数据时，对应比较栏留空。<br>Excel 浅蓝色金额格含公式。修改明细后，请查看「核对清单」。')}</div>`,
     '确认导出',
     async (form) => {
       const { scope, format, period } = form.elements
-      mode = period.value
-      if (tab >= 3 && tab <= 5) render()
-      const issues = checkIssues()
+      const kind = period.value
+      if (tab >= 3 && tab <= 5) {
+        mode = kind
+        anchor = book.period
+        render()
+      }
+      const issues = checkIssues(kind)
       check(!issues.length, issues.join('；'))
       const n = +scope.value
-      const forms = reports(result, mode).filter((_, i) => !n || i === n - 1)
-      if (format.value !== 'excel') return print(forms, format.value === 'pdf')
+      const forms = reports(result, kind).filter((_, i) => !n || i === n - 1)
+      if (format.value !== 'excel') return print(forms, format.value === 'pdf', kind)
       await exportForms(
         forms,
         book.name,
         book.name +
           '_' +
-          (mode === 'year'
+          (kind === 'year'
             ? book.period.slice(0, 4) + '年'
-            : mode === 'quarter'
+            : kind === 'quarter'
               ? quarterLabel(book.period)
               : book.period) +
           '_' +
@@ -600,8 +655,8 @@ function exportDialog() {
     },
   )
 }
-async function print(forms, toPdf = false) {
-  const issues = checkIssues()
+async function print(forms, toPdf = false, kind = mode) {
+  const issues = checkIssues(kind)
   check(!issues.length, issues.join('；'))
   dialog.close()
   $('#print').innerHTML = forms.map((f) => paper(f, book.name)).join('')
@@ -717,16 +772,19 @@ function importDialog(kind) {
           (f) => {
             const add = f.elements.dedup?.checked ? fresh : rows
             check(add.length, '所有流水均已存在')
-            resetFilters()
+            page = 1
+            filter = ''
+            query = ''
+            anchor = add
+              .map((e) => e.date)
+              .sort()
+              .at(-1)
+              .slice(0, 7)
             update(
               {
                 ...book,
                 entries: book.entries.concat(add),
-                period: add
-                  .map((e) => e.date)
-                  .sort()
-                  .at(-1)
-                  .slice(0, 7),
+                period: periodEnd(anchor, mode),
               },
               '成功导入 ' + add.length + ' 笔流水',
             )
@@ -735,7 +793,8 @@ function importDialog(kind) {
       } else {
         const period = form.elements.source.selectedOptions[0]
         check(form.elements.file.files.length === 1, '每次只能导入一份报表文件')
-        const fileData = await readForms(file)
+        const fileData = await readForms(file, chosenColumns(form))
+        if (form.elements.file.files[0] !== file) return
         if (dialog.open && form.isConnected)
           reviewImport({ ...editableCopy(fileData), period: period.value, periodLabel: period.textContent })
       }
@@ -744,6 +803,7 @@ function importDialog(kind) {
   if (!flow && !restore) {
     const input = dialog.querySelector('[name=file]')
     input.addEventListener('change', () => {
+      clearColumns(input.form)
       const label = dialog.querySelector('#reportFileName')
       label.textContent = input.files[0]?.name || '选择报表文件'
     })
@@ -752,6 +812,7 @@ function importDialog(kind) {
 function render() {
   standard = schema(book)
   result = calculate(book)
+  view = tab < 2 ? activity(result, mode) : null
   root.innerHTML = shell()
   $('#content').innerHTML = [
     dashboard,
@@ -807,6 +868,9 @@ function act(action) {
       )
       break
     }
+    case 'pdfToExcel':
+      convertDialog(dialog, modal, notice)
+      break
     case 'help':
       help()
       break
@@ -816,8 +880,13 @@ function act(action) {
     case 'year':
       if (i >= 1900 && i <= 2199) changePeriod(i)
       break
+    case 'span':
+      period(anchor || book.period, k)
+      break
+    case 'annual':
+      period(k + '-12', 'year')
+      break
     case 'quarter':
-      if (tab < 3) tab = 3
       period(k, 'quarter')
       break
     case 'month':
@@ -849,7 +918,14 @@ function act(action) {
     case 'template':
       return exportRows([], '账目流水导入模板', standard)
     case 'rows':
-      return exportRows(result.rows, book.name + '_' + book.period + '_账目流水', standard)
+      return exportRows(
+        view.rows,
+        book.name + '_' + (mode === 'month' ? book.period : periodTitle()) + '_账目流水',
+        standard,
+      )
+    case 'past':
+      showPast(pastReports(draft, book.start, standard), k, book, standard, modal)
+      break
     case 'uploadForms':
       readDraft()
       importDialog(cmd)
@@ -917,7 +993,9 @@ dialog.addEventListener('submit', async (e) => {
   try {
     await submitAction(e.target)
   } catch (err) {
-    fail(err)
+    if (!e.target.isConnected || !dialog.open) return
+    if (err.columnRequest) confirmColumns(e.target, err.columnRequest)
+    else fail(err)
   } finally {
     if (submit) submit.disabled = false
   }
@@ -947,6 +1025,7 @@ root.addEventListener('change', (e) => {
     render()
   }
   if (id === 'reportMode') {
+    anchor = book.period
     mode = value
     render()
   }
@@ -960,6 +1039,10 @@ window.addEventListener('beforeprint', () => {
   if (!$('#print').childElementCount) {
     if (checkIssues().length) {
       $('#print').textContent = checkIssues().join('，')
+      return
+    }
+    if (mode === 'quarter' && !quarterAvailable(book.start, book.period)) {
+      $('#print').textContent = '季报需覆盖完整季度，请选择月报。'
       return
     }
     const forms = reports(result, mode)

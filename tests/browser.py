@@ -4,6 +4,8 @@ from tempfile import TemporaryDirectory
 import os, json
 from playwright.sync_api import sync_playwright
 from zipfile import ZipFile
+from io import BytesIO
+from xml.etree import ElementTree as ET
 
 with TemporaryDirectory() as tmp, sync_playwright() as pw:
     executable = os.getenv('CHROMIUM')
@@ -57,6 +59,8 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     def quarterly(year,month,filename):
         click('period')
         click('quarter:'+year+'-'+month)
+        assert '季度' in page.inner_text('.period')
+        click('nav:4')
         assert page.input_value('#reportMode')=='quarter'
         click('nav:4')
         assert '本季度金额' in page.inner_text('.paper')
@@ -71,6 +75,15 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.pdf(path=pdf,prefer_css_page_size=True)
         assert page.locator('#print .paper').count()==3
         return [excel,pdf]
+    def convert(pdf, name):
+        original=active()
+        click('pdfToExcel')
+        page.set_input_files('[name=pdf]',pdf)
+        output=download(name+'.xlsx',save)
+        assert '核对.xlsx' in page.inner_text('#auditStatus')
+        assert active()==original
+        click('close')
+        return output
     def active():
         state=json.loads(page.evaluate('localStorage.getItem("easyfinancial.v1")'))
         return next(b for b in state['books'] if b['id']==state['active'])
@@ -119,6 +132,11 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert active()['open']['y']['1']==10020
         assert active()['open']['c']['1']==2257
         assert active()['open']['p']['1']==2130
+        click('past:prior')
+        assert '122.77' in page.inner_text('.pastTable')
+        page.click('dialog [data-kind=p]')
+        assert '本年累计金额' in page.inner_text('.pastTable') and '21.30' in page.inner_text('.pastTable')
+        click('close')
         click('nav:3')
         assert '122.77' in page.inner_text('.paper')
         click('nav:4')
@@ -146,10 +164,41 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             page.select_option('[name=type]',t)
             page.fill('[name=amount]',v)
             save()
+        click('span:quarter')
+        assert page.inner_text('h1')=='账目流水' and page.inner_text('#count')=='共 6 笔'
+        click('nav:0')
+        assert '本季度收入' in page.inner_text('.cards') and '93.45' in page.inner_text('.cards')
+        assert page.locator('.tick').count()==3
+        click('period')
+        click('annual:2025')
+        assert '全年收入' in page.inner_text('.cards') and '593.45' in page.inner_text('.cards')
+        assert page.locator('.tick').count()==12
+        click('nav:1')
+        assert page.inner_text('#count')=='共 8 笔'
+        page.fill('#query','折旧')
+        assert page.inner_text('#count')=='共 1 笔'
+        page.fill('#query','')
+        with ZipFile(download('yearly.xlsx',lambda:click('rows'))) as wb:
+            assert len(ET.fromstring(wb.read('xl/worksheets/sheet1.xml')).findall('.//{*}row'))==9
+        click('edit:1')
+        assert page.input_value('[name=date]')=='2025-03-08'
+        save()
+        assert page.inner_text('.period')=='2025年' and page.inner_text('#count')=='共 8 笔'
         q1=quarterly('2025','03','general1')
         q2=quarterly('2025','06','general2')
         assert '93.45' in page.inner_text('.paper') and '593.45' in page.inner_text('.paper')
-        for file in q2:
+        with ZipFile(q2[0]) as ledger:
+            assert '核对清单' in ledger.read('xl/workbook.xml').decode()
+            assert 'ROUND(SUM(D7,D8' in ledger.read('xl/worksheets/sheet1.xml').decode()
+            assert 'COUNTIF' in ledger.read('xl/worksheets/sheet4.xml').decode()
+        converted=convert(q2[1],'converted')
+        with ZipFile(converted) as workbook:
+            names=workbook.read('xl/workbook.xml').decode()
+            assert all(title in names for title in ['现金流量表','利润表','资产负债表','核对清单','PDF 原文'])
+            assert '计算不符 0 处' in workbook.read('xl/sharedStrings.xml').decode()
+            assert 'ROUND(SUM(' in workbook.read('xl/worksheets/sheet3.xml').decode()
+            assert 'conditionalFormatting' in workbook.read('xl/worksheets/sheet1.xml').decode()
+        for file in [*q2,converted]:
             create('示例甲','2025-07','general')
             upload('uploadForms',file)
             click('saveOpen')
@@ -170,14 +219,38 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert '缺少导入' in page.inner_text('#openSummary')
         upload('uploadForms',q2[0],source='quarter2')
         assert '校验通过' in page.inner_text('.openingStats')
+        click('past:quarter2')
+        assert '尚未保存' in page.inner_text('.pastHint')
+        click('close')
         assert page.locator('.missingReports').count()==0
         click('saveOpen')
         assert active()['open']['p']['1']==62345 and active()['open']['b']['1']==166000
         assert len(active()['open']['quarters'])==2
+        page.reload()
+        click('nav:2')
+        before=active()
+        click('past:quarter2')
+        assert '1,660.00' in page.inner_text('.pastTable')
+        assert '尚未保存' not in page.inner_text('.pastHint')
+        page.click('dialog [data-kind=p]')
+        assert '本季度金额' in page.inner_text('.pastTable') and '本年累计金额' in page.inner_text('.pastTable')
+        assert '93.45' in page.inner_text('.pastTable') and '593.45' in page.inner_text('.pastTable')
+        page.select_option('.pastHead select','quarter1')
+        assert '500.00' in page.inner_text('.pastTable')
+        page.click('dialog [data-kind=c]')
+        assert '1,500.00' in page.inner_text('.pastTable')
+        assert not page.locator('.pastTable input').count()
+        click('close')
+        assert before==active()
         create('示例甲','2026-01','general')
         upload('uploadForms',q2[1],source='compare2')
         click('saveOpen')
         assert active()['open']['comparisons']['2025-Q2']['p'][24]==9345
+        click('past:compare2')
+        assert '1,660.00' in page.inner_text('.pastTable')
+        page.click('dialog [data-kind=p]')
+        assert '93.45' in page.inner_text('.pastTable')
+        click('close')
         click("nav:0")
         click('period')
         click('quarter:2026-06')
@@ -250,6 +323,134 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             + tax_page('利润表',2,flow_header,profit) + tax_page('现金流量表',3,flow_header,cash)+'</html>')
         tax_file=Path(tmp)/'tax.pdf'
         sample.pdf(path=tax_file,format='A4')
+        original_html=sample.content()
+        # One PDF text run spans the last asset amount and the liability label.
+        joined_html=original_html.replace('<td>1,000.00</td><td>流动负债合计</td>',
+            '<td style="text-align:left;white-space:nowrap">1,000.00流动负债合计</td><td></td>')
+        assert joined_html!=original_html
+        sample.set_content(joined_html)
+        joined=Path(tmp)/'joined.pdf'
+        sample.pdf(path=joined,format='A4')
+        with ZipFile(convert(joined,'joined')) as wb:
+            strings=[''.join(si.itertext()) for si in ET.fromstring(wb.read('xl/sharedStrings.xml'))]
+            sheet=ET.fromstring(wb.read('xl/worksheets/sheet1.xml'))
+            row=sheet.find('.//{*}row[@r="7"]')
+            def printed(c):
+                value=c.findtext('{*}v')
+                return strings[int(value)] if c.get('t')=='s' else float(value)
+            assert [printed(c) for c in row]==['流动资产合计',1234.56,1000,'流动负债合计',0,0]
+            assert '未匹配到报表项目' not in wb.read('xl/sharedStrings.xml').decode()
+
+        sample.set_content(original_html.replace('期末现金及现金等价物余额</td><td>1,234.56','期末现金及现金等价物余额</td><td>1,235.56'))
+        wrong=Path(tmp)/'wrong.pdf'
+        sample.pdf(path=wrong,format='A4')
+        flagged=convert(wrong,'flagged')
+        with ZipFile(flagged) as wb:
+            assert '1235.56' in wb.read('xl/worksheets/sheet3.xml').decode()
+            assert '计算不符 1 处' in wb.read('xl/sharedStrings.xml').decode()
+            assert '现金口径差异' in wb.read('xl/sharedStrings.xml').decode()
+            assert any('原值减核对值 1.00 元' in wb.read(n).decode() for n in wb.namelist() if 'comments' in n and n.endswith('.xml'))
+        # Equity statement between the profit statement and cash flow statement.
+        equity_html=('<section><h3>所有者权益变动表（适用执行企业会计准则的一般企业）</h3>'
+            '<table><tr><th>项目</th><th>行次</th><th>本期金额</th><th>上期金额</th></tr>'
+            +tax_rows([['上年年末余额',1,'987.65',0]])+'</table></section>')
+        cash_start='<section><h3>现金流量表'
+        # The two right-hand totals wrap at different positions with centered amounts.
+        wrapped=original_html.replace('负债和所有者权益（或股东权益）总计','负债和所有者<br>权益（或股<br>东权益）总计')
+        wrapped=wrapped.replace('所有者权益（或股东权益）合计','所有者权益（或股东<br>权益）合计')
+        investments=tax_rows([['收回投资收到的现金','27.31',0],['投资活动现金流入小计','27.31',0],
+            ['购建固定资产、无形资产和<br>其他长期资产所支付的现金','27.31',0],['投资活动现金流出小计','27.31',0]])
+        marker='<tr><td>投资活动产生的现金流量净额'
+        wrapped=wrapped.replace(marker,investments+marker)
+        sample.set_content(wrapped.replace(cash_start,equity_html+cash_start))
+        with_equity=Path(tmp)/'equity'/tax_file.name
+        with_equity.parent.mkdir()
+        sample.pdf(path=with_equity,format='A4')
+        converted=convert(with_equity,'equity')
+        with ZipFile(converted) as wb:
+            strings=wb.read('xl/sharedStrings.xml').decode()
+            assert '已跳过第 3 页的所有者权益变动表' in strings
+            assert '负债和所有者权益（或股东权益）总计' in strings
+            assert '购建固定资产、无形资产和其他长期资产所支付的现金' in strings
+            assert '未匹配到报表项目' not in strings
+            assert '987.65' not in wb.read('xl/worksheets/sheet2.xml').decode()
+            assert '40.56' in wb.read('xl/worksheets/sheet3.xml').decode()
+        create('示例甲','2026-01','general')
+        click('uploadForms')
+        page.select_option('[name=source]','compare4')
+        page.set_input_files('[name=file]',with_equity)
+        save()
+        page.wait_for_selector('.review')
+        assert '已跳过第 3 页的所有者权益变动表' in page.inner_text('dialog')
+        save()
+        click('saveOpen')
+        compare=active()['open']['comparisons']['2025-Q4']
+        assert compare['p'][1]==23456 and compare['c'][3]==4056
+        assert compare['c'][17]==2731 and compare['c'][21]==2731
+        # A numbered profit statement and cash flow statement on pages 2 and 3.
+        def numbered_pdf(number,first='本期金额',second='上期金额'):
+            header=f'<th style="width:45%">项目</th><th style="width:10%">{number}</th><th>{first}</th><th>{second}</th>'
+            html=original_html
+            for content in [profit,cash]:
+                numbered=''.join('<tr>'+row.replace('</td>',f'</td><td>{i}</td>',1)
+                    for i,row in enumerate(content.split('<tr>')[1:],1))
+                html=html.replace(content,numbered)
+            html=html.replace(flow_header,header)
+            sample.set_content(html)
+            target=Path(tmp)/'numbered.pdf'
+            sample.pdf(path=target,format='A4')
+            return target
+        for label in ['栏次','行次']:
+            numbered=numbered_pdf(label)
+            converted=convert(numbered,'numbered-'+label)
+            with ZipFile(converted) as wb:
+                assert label in wb.read('xl/sharedStrings.xml').decode()
+                assert '234.56' in wb.read('xl/worksheets/sheet2.xml').decode()
+            create('示例甲','2026-01','general')
+            upload('uploadForms',numbered,'compare4')
+            click('saveOpen')
+            compare=active()['open']['comparisons']['2025-Q4']
+            assert compare['p'][1]==23456 and compare['c'][3]==4056
+        unknown=numbered_pdf('栏次','金额甲','金额乙')
+        before=active()
+        click('pdfToExcel')
+        page.set_input_files('[name=pdf]',unknown)
+        for n in [2,3]:
+            save()
+            page.wait_for_selector(f'[data-pdf-page="{n}"]')
+            for i,label in enumerate(['栏次','本期金额','上期金额']):
+                page.select_option(f'#col-{n}-{i}',label)
+        download('confirmed.xlsx',save)
+        assert active()==before
+        page.set_input_files('[name=pdf]',tax_file)
+        assert page.locator('.pdfColumns').count()==0
+        # Batch jobs isolate column choices and broken files, even for duplicate basenames.
+        assert page.locator('[name=pdf]').evaluate('(input)=>input.multiple')
+        duplicate=Path(tmp)/'copy'/tax_file.name
+        duplicate.parent.mkdir()
+        duplicate.write_bytes(wrong.read_bytes())
+        page.set_input_files('[name=pdf]',[with_equity,unknown,scan,duplicate])
+        assert page.locator('.batchRow').count()==4
+        archive=download('partial.zip',save)
+        with ZipFile(archive) as bundle:
+            assert bundle.namelist()==['tax_核对.xlsx','tax_核对 (2).xlsx'],bundle.namelist()
+            for i,item in enumerate(bundle.namelist()):
+                with ZipFile(BytesIO(bundle.read(item))) as wb:
+                    assert wb.testzip() is None
+                    assert ('1235.56' in wb.read('xl/worksheets/sheet3.xml').decode())==bool(i)
+        assert '已生成 2 份 · 待确认 1 份 · 失败 1 份' in page.inner_text('#auditStatus')
+        assert '已跳过第 3 页的所有者权益变动表' in page.inner_text('.batchRow:nth-child(1)')
+        assert '无可识别文字' in page.inner_text('.batchRow:nth-child(3)')
+        download('individual.xlsx',lambda:page.locator('.batchRow button').first.click())
+        for n in [2,3]:
+            for i,label in enumerate(['栏次','本期金额','上期金额']):
+                page.select_option(f'#col-1-{n}-{i}',label)
+            archive=download('batch-'+str(n)+'.zip',save)
+        with ZipFile(archive) as bundle:
+            assert len(bundle.namelist())==3 and 'numbered_核对.xlsx' in bundle.namelist()
+        assert active()==before
+        click('close')
+        sample.set_content(original_html)
         create('示例甲','2026-01','general')
         before=active()
         click('uploadForms')
@@ -332,6 +533,15 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert active()==before
         click('saveOpen')
         assert active()['open']['lp']['1']==-38750 and active()['open']['lp']['26']==0
+        click('nav:7')
+        previous=active()
+        upload('restore',download('history.json',lambda:click('backup')))
+        assert active()['id']!=previous['id'] and active()['open']==previous['open']
+        click('nav:2')
+        click('past:year')
+        page.click('dialog [data-kind=p]')
+        assert '-387.50' in page.locator('.pastTable tr').filter(has_text='持续经营净利润').inner_text()
+        click('close')
         assert active()['open']['p']==before['open']['p']
         # Partial PDFs, followed by an internally balanced but conflicting cash statement.
         create('示例甲','2025-04','general')
@@ -344,11 +554,16 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             save()
             page.wait_for_selector('dialog .review')
         first_quarter_file('资产负债表',1,bs_header,balance)
+        assert page.locator('.historyLinks').count()==0
         assert '现金流量表' in page.inner_text('dialog .missingReports')
         assert '数据不符' not in page.inner_text('dialog')
         save()
         click('saveOpen')
         assert '缺少导入' in page.inner_text('#toast')
+        click('past:quarter1')
+        assert page.locator('dialog [data-kind=p]').is_disabled()
+        assert page.locator('dialog [data-kind=c]').is_disabled()
+        click('close')
         assert '数据不符' not in page.inner_text('#openSummary')
         first_quarter_file('现金流量表',3,flow_header,cash.replace('1,000.00','1,001.00').replace('1,234.56','1,235.56'))
         assert '2025年一季报（利润表）' in page.inner_text('dialog .missingReports')
@@ -364,12 +579,20 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert '校验通过' in page.inner_text('.openingStats')
         assert active()['open']['b']['1']==123456
         sample.close()
+        page.set_viewport_size({'width':390,'height':844})
+        click('past:quarter1')
+        assert page.locator('.pastDialog').evaluate('(d)=>d.scrollWidth<=d.clientWidth')
+        click('close')
+        page.set_viewport_size({'width':1440,'height':900})
         click('nav:0')
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth')<=390
+        click('span:year')
+        assert '仅统计启用后' in page.inner_text('main')
+        assert page.evaluate('document.documentElement.scrollWidth')<=390
         assert not errors,errors
         assert not [u for u in requests if not u.startswith('blob:') and u!=url],requests
-        print('通过：分次导入缺表和实际差异分别提示、单一期间选择、年报与四季报分开取数、上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、季末余额与同期比较、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
+        print('通过：按年季月查看概览及流水、往期报表只读查看、分次导入缺表和实际差异分别提示、单一期间选择、年报与四季报分开取数、上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、季末余额与同期比较、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
     except Exception:
         print(errors, page.locator('body').inner_text()[-400:])
         raise

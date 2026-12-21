@@ -27,7 +27,7 @@ const clean = (v) =>
   String(v ?? '')
     .normalize('NFKC')
     .replace(/[\u2e80-\u2eff]/g, (ch) => radicals[ch] || ch)
-    .replace(/\s+/g, '')
+    .replace(/[\s\u200b-\u200f\u2060\ufeff]+/g, '')
     .replaceAll('−', '-')
 const label = (v) =>
   clean(v)
@@ -38,8 +38,14 @@ const label = (v) =>
     .replace(/[:、,.“”"\-]/g, '')
     .replace('营业税金及附加', '税金及附加')
     .replace('和股东权益', '和所有者权益')
+    .replace(/^(购建固定资产无形资产和其他(?:长期|非流动)资产)所支付的现金$/, '$1支付的现金')
     // 只归一化这六项的措辞，保留收付方向和活动类别。
     .replace(/^(收到|支付)的?其[他它]与(经营|投资|筹资)活动(?:有关|相关)的现金$/, '$1其他与$2活动有关的现金')
+// The Shenzhen general-enterprise form leaves both per-share fields editable.
+// These are ratios, not profit amounts or cents to carry into the account book.
+export function perShare(name) {
+  return /^(?:基本|稀释)每股收益(?:\(元[/／]股\)|元[/／]股)?$/.test(label(name))
+}
 const numeric = (t) => /^(?:[+\-]?[\d,]+(?:\.\d+)?|\([\d,.]+\)|[—–-])$/.test(clean(t))
 function amount(v) {
   if (typeof v === 'number') {
@@ -75,45 +81,145 @@ function ledgerRows(lines, h) {
   }
   return rows
 }
+const statementItems = Object.fromEntries(
+  ['b', 'p', 'c'].map((kind) => [
+    kind,
+    new Set([small, general].flatMap((s) => s.names[kind].slice(1).map(label))),
+  ]),
+)
+const hasValues = ({ row }) => row.slice(1).some(Boolean)
+// label() ignores profit statement notes, even when their closing bracket is on a later line.
+const completeItem = (name, items) => !/\([^)]*$/.test(clean(name)) && items.has(label(name))
+
+// A wrapped label may sit above, below or on both sides of the amount baseline.
+// Only join fragments that spell a known item in this statement and share one value row.
+function wrappedItem(rows, start, items) {
+  const first = rows[start]
+  let name = first.row[0]
+  if (!name || completeItem(name, items)) return
+  let values = hasValues(first) ? first : null
+  for (let i = start + 1; i < rows.length && i <= start + 5; i++) {
+    const part = rows[i],
+      prev = rows[i - 1]
+    if (part.y - prev.y > 2.5 * Math.max(part.h, prev.h)) break
+    if (hasValues(part)) {
+      if (values) break
+      values = part
+    }
+    name += part.row[0]
+    if (completeItem(name, items)) {
+      if (!values) break
+      return { row: [name, ...values.row.slice(1)], y: values.y, end: i }
+    }
+  }
+}
+
+const liabilityNames = [small, general].flatMap((s) => s.names.b.slice(s.liabilities, s.total + 1).map(clean))
+const liabilityLabels = new Set(liabilityNames.map(label))
+function liabilityText(text) {
+  const name = clean(text)
+  return (
+    name.length >= 2 &&
+    (liabilityLabels.has(label(name)) || liabilityNames.some((item) => item.startsWith(name)))
+  )
+}
+
+// PDF.js can return the last asset balance and the adjacent liability name
+// as one text run. Split only at the gutter and leave the raw PDF intact.
+function balanceSides(lines, heads) {
+  const last = center(heads.at(-1))
+  const halfWidth = (last - center(heads.at(-2))) / 2
+  const split = last + halfWidth
+  const sides = [[], []]
+  for (const { y, parts } of lines) {
+    const left = [],
+      right = []
+    for (const p of parts) {
+      if (p.x < split && p.x + p.w >= last - halfWidth) {
+        const at = p.t.search(/[\u3400-\u9fff\u2e80-\u2fdf]/)
+        if (at > 0 && liabilityText(p.t.slice(at))) {
+          const prefix = p.t.slice(0, at).trim()
+          const values = prefix.split(/\s+/)
+          const w = (p.w * at) / p.t.length
+          // The run can also contain both balances. Require a visible
+          // separator and a start in the preceding column. Do not guess
+          // where to split adjacent digits or a spaced thousands group.
+          if (
+            p.x < last - halfWidth &&
+            values.length === 2 &&
+            values.every(numeric) &&
+            !/^[+-]?\d{1,3}\s+\d{3}(?:\.\d+)?$/.test(prefix)
+          ) {
+            values.forEach((t, i) => left.push({ ...p, t, x: center(heads.at(i - 2)), w: 0 }))
+          } else if (numeric(prefix)) {
+            left.push({ ...p, t: prefix, w })
+          } else {
+            left.push(p)
+            continue
+          }
+          right.push({ ...p, t: p.t.slice(at).trim(), x: p.x + w, w: p.w - w })
+          continue
+        }
+        // A slightly off-centre heading can also put the start of a
+        // separate right-hand name just inside the calculated left half.
+        if (p.x >= last && liabilityText(p.t)) {
+          right.push(p)
+          continue
+        }
+      }
+      if (p.x >= split) right.push(p)
+      else left.push(p)
+    }
+    if (left.length) sides[0].push({ y, parts: left })
+    if (right.length) sides[1].push({ y, parts: right })
+  }
+  return sides
+}
+
 // Find amount columns from their printed headers, not from the number of non-empty cells.
-// Read the two halves of a balance sheet separately so a wrapped name cannot shift amounts.
-function pdfSection(lines, heads, left, right) {
+function pdfSection(lines, heads, preserve, items) {
   const cols = heads.map(center)
   const rows = []
-  for (const { y, parts } of lines) {
-    const group = parts.filter((p) => p.x >= left && p.x < right)
+  for (const { y, parts: group } of lines) {
     if (!group.length) continue
     const row = Array(cols.length + 1).fill('')
     for (const p of group) {
       const t = clean(p.t)
       if (numeric(t)) {
-        const i = nearest(center(p), cols) + 1
+        const i =
+          (heads[0].limit == null ? nearest(center(p), cols) : heads.findIndex((h) => center(p) < h.limit)) +
+          1
         check(!row[i], 'PDF 同一栏检测到多笔金额，请用 Excel 核对')
-        row[i] = t
-      } else row[0] += t
+        row[i] = preserve ? p.t : t
+      } else row[0] += preserve ? p.t.replace(/[\u2e80-\u2fdf]/g, clean) : t
     }
     rows.push({ y, row, h: group[0].height })
   }
   const merged = []
   for (let j = 0; j < rows.length; j++) {
+    const wrapped = wrappedItem(rows, j, items)
+    if (wrapped) {
+      merged.push(wrapped)
+      j = wrapped.end
+      continue
+    }
     const { y, row, h } = rows[j]
-    if (row.slice(1).some(Boolean)) {
+    if (hasValues(rows[j]) && !completeItem(row[0], items)) {
       const prev = merged.at(-1)
-      if (prev && !prev.row.slice(1).some(Boolean) && y - prev.y < h * 0.94)
-        row[0] = merged.pop().row[0] + row[0]
+      if (prev && !hasValues(prev) && y - prev.y < h * 0.94) row[0] = merged.pop().row[0] + row[0]
       const next = rows[j + 1]
-      if (next && !next.row.slice(1).some(Boolean) && next.y - y < h * 0.94) {
+      if (next && !hasValues(next) && next.y - y < h * 0.94) {
         row[0] += next.row[0]
         j++
       }
     }
     merged.push({ row, y })
   }
-  return merged
-    .map(({ row }) => row)
-    .filter(
-      (row) => row[0] || row.slice(1).filter(Boolean).length > 1 || row.slice(1).some((v) => v.includes('.')),
-    )
+  if (preserve) return merged
+  return merged.filter(
+    ({ row }) =>
+      row[0] || row.slice(1).filter(Boolean).length > 1 || row.slice(1).some((v) => v.includes('.')),
+  )
 }
 // Keep the horizontal position of each printed column, even when PDF.js
 // joins neighbouring cells or the issuer wraps the text onto several lines.
@@ -133,9 +239,10 @@ aliases(
   '本年年初至报告期末',
   '年初至报告期末',
 )
-aliases('本期金额', '本期发生额', '本期数')
-aliases('上期金额', '上期发生额', '上期数')
-aliases('行次', '行号')
+aliases('本期金额', '本期发生额', '本期数', '本期发生金额')
+aliases('上期金额', '上期发生额', '上期数', '上期发生金额')
+aliases('行次', '行号', '行次号')
+aliases('栏次', '栏号')
 aliases('附注')
 for (const word of [
   '本季度',
@@ -144,6 +251,7 @@ for (const word of [
   '本年',
   '上年',
   '上年同期',
+  '上期累计',
   '上年累计',
   '上年同期累计',
   '上季度',
@@ -156,6 +264,10 @@ const columnWords = [...columnNames.keys()]
 // on different baselines, with no space between adjacent columns.
 const headerTokens = [
   ...columnWords,
+  '上年年末余',
+  '上年末余',
+  '期末余',
+  '年初余',
   '上年年末',
   '上年末',
   '年初',
@@ -167,10 +279,17 @@ const headerTokens = [
   '发生额',
 ].sort((a, b) => b.length - a.length)
 const headerChars = new Set(columnWords.join('') + '项目资产负债和所有者权益(或股东)')
+function headerText(value) {
+  return clean(value)
+    .replace(/单位:?(?:人民币)?元/g, '')
+    .replace(/[(\[](?:人民币)?元[)\]]/g, '')
+    .replace(/行次(?:\(或?栏次\)|[、/]栏次)/g, '行次')
+    .replace(/[|│丨]/g, '')
+}
 function headerCells(line) {
   const chars = []
   for (const p of line.parts) {
-    const t = clean(p.t)
+    const t = headerText(p.t)
     for (let i = 0; i < t.length; i++) {
       if (!headerChars.has(t[i])) return null
       chars.push({ x: p.x + (i * p.w) / t.length, w: p.w / t.length, t: t[i], height: p.height })
@@ -237,6 +356,111 @@ function statementHeader(lines) {
     if (best) return best
   }
 }
+// Recover flow headings only when several known rows agree on column positions.
+// Never infer the meaning or order of amounts from their values.
+export const flowColumnChoices = [
+  ...new Set(['行次', '栏次', '本期金额', '上期金额', ...columnNames.values()]),
+].filter((name) => name.endsWith('金额') || /^(行次|栏次|附注)$/.test(name))
+function recoverFlowHeader(lines, title, page, selected, parsed) {
+  const kind = title === 1 ? 'p' : 'c'
+  const items = statementItems[kind]
+  const samples = []
+  let first = -1
+  for (const [index, line] of lines.entries()) {
+    const nums = line.parts.filter((p) => numeric(p.t))
+    const name = line.parts
+      .filter((p) => !numeric(p.t))
+      .map((p) => p.t)
+      .join('')
+    if (!items.has(label(name))) continue
+    if (first < 0) first = index
+    if (nums.length) samples.push({ name, nums })
+  }
+  const count = Math.max(0, ...samples.map((s) => s.nums.length))
+  const complete = samples.filter((s) => s.nums.length === count)
+  if (count < 1 || count > 6 || complete.length < 2) return parsed
+  // Adjacent amounts may be aligned towards their common gutter. Measure
+  // the gap between columns rather than assuming a typical number width.
+  if (parsed) {
+    const positions = parsed.heads.map(center)
+    if (
+      positions.length > count ||
+      (positions.length === count &&
+        complete.every((s) => s.nums.every((p, i) => nearest(center(p), positions) === i)))
+    )
+      return parsed
+  }
+  const limits = []
+  for (let i = 1; i < count; i++) {
+    const left = Math.max(...complete.map((s) => s.nums[i - 1].x + s.nums[i - 1].w))
+    const right = Math.min(...complete.map((s) => s.nums[i].x))
+    if (left >= right) return parsed
+    limits.push((left + right) / 2)
+  }
+  limits.push(Infinity)
+  const top = lines.slice(0, first)
+  const start = top.findIndex(
+    (l) =>
+      /项目|行次|栏次|附注|本期|上期|本年累计|本月金额|本季度金额/.test(clean(l.text)) && titleOf(l.text) < 0,
+  )
+  const end = top.findIndex(
+    (l, i) =>
+      /活动产生的现金流量[:：]?$/.test(clean(l.text)) ||
+      (start >= 0 && i >= start && l.parts.some((p) => numeric(p.t))),
+  )
+  const body = end < 0 ? first : end
+  if (body < 1) return parsed
+  let names = selected
+  if (!names && parsed?.heads.length === count) names = parsed.heads.map((p) => p.t)
+  if (!names && start >= 0) {
+    const words = columnWords
+      .filter((w) => flowColumnChoices.includes(columnNames.get(w)))
+      .sort((a, b) => b.length - a.length)
+    let text = headerText(
+      top
+        .slice(start, body)
+        .map((l) => l.text)
+        .join(''),
+    ).replace(/^项目/, '')
+    const found = []
+    while (text) {
+      const word = words.find((w) => text.startsWith(w))
+      if (!word) break
+      found.push(columnNames.get(word))
+      text = text.slice(word.length)
+    }
+    if (
+      !text &&
+      found.length === count &&
+      new Set(found).size === count &&
+      found.some((n) => n.startsWith('本'))
+    )
+      names = found
+  }
+  if (!names) {
+    const err = Error(titles[title] + '表头不完整，请按原表从左到右确认列名。')
+    err.columnRequest = {
+      page,
+      title: titles[title],
+      samples: complete.slice(0, 2).map((s) => ({ name: s.name, values: s.nums.map((p) => p.t) })),
+    }
+    throw err
+  }
+  check(
+    names.length === count &&
+      names.every((n) => flowColumnChoices.includes(n)) &&
+      new Set(names).size === count &&
+      names.some((n) => n.startsWith('本')),
+    '请为每列选择不同的列名，并保留本期或本年金额列',
+  )
+  return {
+    start: start >= 0 ? start : body,
+    end: body - 1,
+    bs: false,
+    heads: names.map((t, i) => ({ t, x: center(complete[0].nums[i]), w: 0, limit: limits[i] })),
+  }
+}
+
 function companyOf(meta) {
   return meta
     .join('')
@@ -257,10 +481,33 @@ function sameStatement(oldMeta, meta) {
 function continuation(lines, previous) {
   if (!previous) return false
   const kind = ['b', 'p', 'c'][previous.title]
-  const items = new Set([small, general].flatMap((s) => s.names[kind].slice(1).map(label)))
+  const items = statementItems[kind]
   return lines.some((l) => l.parts.some((p) => numeric(p.t)) && l.parts.some((p) => items.has(label(p.t))))
 }
+function isEquityPage(lines, followingEquity) {
+  const heading = clean(
+    lines
+      .slice(0, 8)
+      .map((l) => l.text)
+      .join(''),
+  )
+  if (titleOf(heading) >= 0 || /目录|封面/.test(heading)) return false
+  if (/所有者权益(?:\(或?股东权益\))?变动表|股东权益变动表|会企0?4表/.test(heading)) return true
+  // A page break can split the equity statement without repeating its title.
+  // Require equity-specific rows or columns before skipping an untitled page.
+  if (!followingEquity) return false
+  if (/归属于母公司所有者权益|资本公积[^0-9]*盈余公积[^0-9]*未分配利润/.test(heading)) return true
+  const text = clean(lines.map((l) => l.text).join(''))
+  return (
+    /所有者权益内部结转|所有者投入和减少资本|资本公积转增资本|盈余公积弥补亏损|提取盈余公积/.test(text) ||
+    /三、本[年期]增减变动金额|四、本(?:年年|期期)末余额/.test(text)
+  )
+}
+export function equityNotice(pages) {
+  return pages.length ? '已跳过第 ' + pages.join('、') + ' 页的所有者权益变动表。' : ''
+}
 export function pdfTables(pages, options = {}) {
+  const equityPages = options.equityPages ?? []
   const sheets = []
   let previous, ledger
   for (const [index, lines] of pages.entries()) {
@@ -279,13 +526,20 @@ export function pdfTables(pages, options = {}) {
         }
         continue
       }
-      const header = statementHeader(lines)
+      if (!ledger && options.type !== 'ledger' && isEquityPage(lines, equityPages.at(-1) === index)) {
+        equityPages.push(index + 1)
+        previous = undefined
+        continue
+      }
+      let header = statementHeader(lines)
       // On a continuation page, stop metadata at the first amount row.
       // Concatenated numbers such as 10.00 and 99.00 can look like dates.
       const firstRow = header ? -1 : lines.findIndex((l) => l.parts.some((p) => numeric(p.t)))
-      const meta = lines
-        .slice(0, header?.start ?? (firstRow < 0 ? lines.length : firstRow))
-        .flatMap((l) => l.parts.map((p) => clean(p.t)))
+      const metadata = (h) =>
+        lines
+          .slice(0, h?.start ?? (firstRow < 0 ? lines.length : firstRow))
+          .flatMap((l) => l.parts.map((p) => clean(p.t)))
+      let meta = metadata(header)
       const text = meta.join('')
       const title = titleOf(text)
       if (
@@ -307,21 +561,32 @@ export function pdfTables(pages, options = {}) {
           ? '这是财务报表，请通过「期初数据 → 导入往期报表」导入'
           : '流水 PDF 需按模板提供日期、业务类别、摘要、金额。银行对账单请先分类整理',
       )
-      if (!header) {
-        check(
-          (title < 0 || title === previous?.title) &&
-            !/期末余额|本期金额|本年累计|发生额/.test(text) &&
-            continuation(lines, previous),
-          (titles[title] || '') + '未识别 PDF 表头。请检查金额列能否复制，或改用保留原表列名的 Excel',
-        )
+      const continued =
+        !header &&
+        (title < 0 || title === previous?.title) &&
+        !/期末余额|本期金额|本年累计|发生额/.test(text) &&
+        continuation(lines, previous)
+      if (title > 0 && !continued && !header?.bs) {
+        const recovered = recoverFlowHeader(lines, title, index + 1, options.columns?.[index + 1], header)
+        if (recovered && !header) meta = metadata(recovered)
+        header = recovered
       }
+      check(
+        header || continued,
+        (titles[title] || '') +
+          '未识别 PDF 表头或无法定位金额列。请检查项目和金额是否可复制，扫描件请先离线识别文字。',
+      )
       const { heads, bs } = header || previous.header
       const count = bs ? heads.length / 2 : heads.length
       const names = heads.map((p) => p.t)
       const headers = [bs ? '资产' : '项目', ...names.slice(0, count)]
       if (bs) headers.push('负债和所有者权益', ...names.slice(count))
       if (previous && (title < 0 || previous.title === title)) {
-        check(previous.sheet[1].join('|') === headers.join('|'), '续页表头与上一页不一致，请核对金额列')
+        check(
+          previous.sheet[1].join('|').replaceAll('栏次', '行次') ===
+            headers.join('|').replaceAll('栏次', '行次'),
+          '续页表头与上一页不一致，请核对金额列',
+        )
         check(sameStatement(previous.sheet[0], meta), '同类报表的期间或单位不同，请分开导入')
         if (header) previous.header = header
       } else {
@@ -331,19 +596,40 @@ export function pdfTables(pages, options = {}) {
         previous = { sheet, header, title }
         sheets.push(sheet)
       }
-      const split = bs
-        ? center(heads[count - 1]) + (center(heads[count - 1]) - center(heads[count - 2])) / 2
-        : Infinity
       const data = header ? lines.slice(header.end + 1) : lines.slice(firstRow)
-      for (const side of bs ? [0, 1] : [0]) {
+      const items = statementItems[['b', 'p', 'c'][previous.title]]
+      const sections = bs ? balanceSides(data, heads.slice(0, count)) : [data]
+      const sides = []
+      for (const [side, lines] of sections.entries()) {
         const group = heads.slice(side * count, (side + 1) * count)
-        const section = pdfSection(data, group, side ? split : 0, side ? Infinity : split)
-        for (const r of section) previous.sheet.push(side ? [...Array(count + 1).fill(''), ...r] : r)
+        const section = pdfSection(lines, group, !!options.layout, items)
+        sides.push(section)
+        if (!options.layout)
+          for (const { row } of section)
+            previous.sheet.push(side ? [...Array(count + 1).fill(''), ...row] : row)
+      }
+      // For conversion align the two printed halves by baseline, keeping blank cells.
+      if (options.layout) {
+        const pageNumbers = (options.layout[sheets.length - 1] ??= [])
+        const [left, right = []] = sides
+        const blank = Array(count + 1).fill('')
+        let l = 0,
+          r = 0
+        while (l < left.length || r < right.length) {
+          const delta = (left[l]?.y ?? Infinity) - (right[r]?.y ?? Infinity)
+          const first = delta <= 3 ? left[l++].row : blank
+          const second = delta >= -3 ? right[r++].row : blank
+          previous.sheet.push(bs ? [...first, ...second] : first)
+          pageNumbers.push(index + 1)
+        }
       }
     } catch (err) {
-      throw Error('第 ' + (index + 1) + ' 页 · ' + err.message)
+      err.message = '第 ' + (index + 1) + ' 页 · ' + err.message
+      throw err
     }
   }
+  if (!sheets.length && equityPages.length)
+    throw Error(equityNotice(equityPages) + '未找到资产负债表、利润表或现金流量表')
   check(sheets.length, '未找到财务报表或流水，请选择包含明细和金额列的文件')
   return sheets
 }
@@ -452,6 +738,7 @@ function readColumn(sheet, h, kind, col, s, context, adjustments, recalculate = 
     for (const off of bs ? [0, right] : [0]) {
       const v = row[off + col],
         name = label(row[off])
+      if (s === general && kind === 'p' && perShare(row[off])) continue
       if (!name && clean(v) === '') continue
       const ids = byName.get(name)
       if (!ids) {
@@ -460,7 +747,8 @@ function readColumn(sheet, h, kind, col, s, context, adjustments, recalculate = 
       }
       const id = ids.find((n) => !seen.has(n))
       check(id && (!bs || Boolean(off) === id >= s.liabilities), '报表项目重复或位置不符：' + name)
-      if (s === small && headers[off + 1] === '行次') check(Number(row[off + 1]) === id, '行次不符：' + name)
+      if (s === small && /^(?:行次|栏次)$/.test(headers[off + 1]))
+        check(Number(row[off + 1]) === id, '行次不符：' + name)
       seen.add(id)
       if (clean(v) !== '') populated = true
       if (/^[—–-]?$/.test(clean(v))) blank.add(id)
@@ -709,6 +997,9 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
   }
   const periods = { p: new Map(), c: new Map() }
   const comparisonKey = (key) => compare && ['p', 'c', 'yp', 'yc'].includes(key)
+  // Annual and prior-month values otherwise survive only in editable
+  // opening fields. Save the checked amounts independently of later edits.
+  const archive = {}
   function accept(key, kind, values) {
     check(!found.has(key), '存在重复的报表')
     const comparison = comparisonKey(key)
@@ -732,6 +1023,11 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
           .keys(key)
           .map((i) => [i, kind === 'b' && i > standard.total ? open[key][i] || 0 : values[i]]),
       )
+    if (source.period === 'year' || source.period === 'prior') {
+      const field = kind === 'b' ? (previousYear ? 'b' : key) : previousYear ? kind : 'y' + kind
+      archive[field] = values
+    }
+    if (compare && key === 'b') archive.b = values
     found.add(key)
   }
   for (const sheet of sheets) {
@@ -781,13 +1077,34 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     }
     const col = (regex) => header.findIndex((v) => regex.test(v))
     if (index === 0) {
-      if (info.end !== target || (compare && !(jan && compare === 4))) continue
+      if (info.end !== target) continue
       const last = col(/^期末余额$/)
+      const first = col(/^(年初|上年年?末)余额$/)
+      // Comparative balance columns do not feed the opening. Keep only
+      // independently verified ones, without silently accepting adjustments.
+      const comparisonOnly = compare && !(jan && compare === 4)
+      if (comparisonOnly || previousYear || (jan && compare)) {
+        for (const [key, column] of comparisonOnly
+          ? [
+              ['b', last],
+              ['y', first],
+            ]
+          : [['y', first]]) {
+          if (column <= 0) continue
+          const notes = []
+          try {
+            const amounts = readColumn(sheet, h, kind, column, standard, name, notes)
+            if (!notes.length) archive[key] = amounts
+          } catch {
+            // Unused comparison data must not block the selected reporting period.
+          }
+        }
+      }
+      if (comparisonOnly) continue
       check(last > 0, '资产负债表缺少期末余额')
       if (quarter) recordQuarter('b', kind, read(last))
       else accept(previousYear && !jan ? 'y' : 'b', kind, read(last))
       if (!jan && !previousYear) {
-        const first = col(/^(年初|上年年?末)余额$/)
         check(first > 0, '资产负债表缺少年初余额')
         if (quarter) recordQuarter('y', kind, read(first))
         else accept('y', kind, read(first))
@@ -902,6 +1219,12 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
   }
   check(found.size, '未找到对应报表，请核对文件类型、报表名称及期间')
   check(companies.size <= 1, '报表的编制单位不一致')
+  if (source.period && Object.keys(archive).length) {
+    result.filings ??= {}
+    const prior = { ...result.filings[source.period] }
+    if (archive.b) delete prior.y
+    result.filings[source.period] = { ...prior, ...archive }
+  }
   return {
     open: result,
     found: [...new Set([...found].map((key) => (comparisonKey(key) ? 'compare' : key)))],
@@ -938,6 +1261,7 @@ export function statementColumns(sheets, standard) {
         for (const off of right > 0 ? [0, right] : [0]) {
           const name = clean(row[off]),
             key = label(name)
+          if (standard === general && kind === 'p' && perShare(name)) continue
           const id = known.get(key)?.find((n) => !seen.has(n))
           if (!id && !clean(row[off + col])) continue
           if (id) seen.add(id)
@@ -961,3 +1285,5 @@ export function statementColumns(sheets, standard) {
   }
   return columns
 }
+
+export { clean, label, amount, titleOf, periodInfo, companyOf }
