@@ -136,3 +136,31 @@ test('表头不清时按页确认列名，保留反序、空白及原金额，�
     9900,
   )
 })
+
+test('所有者权益变动表不拼入利润表，真正的续页仍校验金额列', () => {
+  const page = profit(4, '10.00')
+  const header = line(30, [60, '项目'], [150, '行次'], [240, '本期金额'], [340, '上期金额'])
+  const equity = [
+    line(10, [180, '所有者权益变动表（适用执行企业会计准则的一般企业）']),
+    header,
+    line(50, [60, '一、上年年末余额'], [150, '1'], [240, '987.65'], [340, '0']),
+  ]
+  const skipped = [],
+    equityPages = []
+  const sheets = pdfTables([[line(10, [100, '财务报表封面'])], page, equity], { skipped, equityPages })
+  assert.deepEqual(sheets, pdfTables([page]))
+  assert.deepEqual(skipped, [1])
+  assert.deepEqual(equityPages, [3])
+  assert.throws(() => pdfTables([page, [header, ...page.slice(-1)]]), /第 2 页.*续页表头与上一页不一致/)
+  assert.throws(() => pdfTables([equity]), /已跳过.*所有者权益变动表.*未找到/)
+  assert.throws(() => pdfTables([equity, [line(10, [90, '陌生附件'])], page]), /第 2 页.*表头/)
+  const same = [
+    line(10, [160, '所有者权益（或股东权益）']),
+    line(20, [120, '变 动 表（续）']),
+    ...page.slice(3),
+  ]
+  assert.deepEqual(pdfTables([same, page, same]), pdfTables([page]))
+  const last = [line(10, [100, '四、本年年末余额'], [240, '0'])]
+  assert.deepEqual(pdfTables([equity, last, page]), pdfTables([page]))
+  assert.throws(() => pdfTables([page, last]), /第 2 页.*表头/)
+})

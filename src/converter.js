@@ -78,6 +78,7 @@ export function convertDialog(dialog, modal, notice) {
         result.save()
         status.innerHTML = `<strong>${esc(result.filename)}</strong>
       <div>${result.forms.map(esc).join('、')}</div>
+      ${result.equityNotice ? '<div>' + esc(result.equityNotice) + '</div>' : ''}
       <div>计算不符 ${result.errors} 处　·　待复核 ${result.warnings} 处</div>`
       } catch (err) {
         status.textContent = ''
@@ -140,6 +141,7 @@ async function batchConvert(jobs, form, dialog) {
       row.querySelectorAll('.pdfColumns').forEach((el) => el.remove())
       state.className = ''
       state.innerHTML = `<span class="up">已生成</span> · <span class="${result.errors ? 'down' : ''}">计算不符 ${result.errors} 处</span> · <span class="${result.warnings ? 'reviewCount' : ''}">待复核 ${result.warnings} 处</span>`
+      if (result.equityNotice) state.append(document.createElement('br'), result.equityNotice)
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'btn link'

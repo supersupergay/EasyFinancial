@@ -1,7 +1,7 @@
 import { seq, sum } from './amounts.js'
 import { small, titles, money, check } from './model.js'
 import { general } from './general.js'
-import { amount, clean, companyOf, label, pdfTables, periodInfo, titleOf } from './tables.js'
+import { amount, clean, companyOf, equityNotice, label, pdfTables, periodInfo, titleOf } from './tables.js'
 
 // Signed item numbers. Check each printed subtotal against its immediate inputs,
 // so a typo in one subtotal does not rewrite every downstream balance.
@@ -265,8 +265,9 @@ function reconcileCash(reports) {
 
 export function auditPdf(pages, columns) {
   const layout = [],
-    skipped = []
-  const sheets = pdfTables(pages, { type: 'forms', layout, skipped, columns })
+    skipped = [],
+    equityPages = []
+  const sheets = pdfTables(pages, { type: 'forms', layout, skipped, equityPages, columns })
   const seen = new Map()
   const reports = sheets.map((sheet, i) => {
     const title = titles[titleOf(sheet[0].join(''))]
@@ -277,5 +278,5 @@ export function auditPdf(pages, columns) {
     return inspect(sheet, layout[i], title + (n === 1 ? '' : ' ' + n))
   })
   reconcileCash(reports)
-  return { reports, skipped, pages }
+  return { reports, skipped, pages, equityNotice: equityNotice(equityPages) }
 }

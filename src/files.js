@@ -2,7 +2,7 @@ import JSZip from 'jszip'
 import { auditPdf } from './audit.js'
 import { writeAudit } from './auditWorkbook.js'
 import { extractPdf } from './pdf.js'
-import { pdfTables } from './tables.js'
+import { equityNotice, pdfTables } from './tables.js'
 import { check, money, cents, titles, small, entry, custom, validateEntry, totals } from './model.js'
 
 export function download(data, name, type = 'application/octet-stream') {
@@ -25,6 +25,7 @@ export async function convertReport(file, columns) {
     ...counts,
     data,
     filename,
+    equityNotice: audit.equityNotice,
     forms: audit.reports.map((r) => r.sheetName),
     save: () => download(data, filename, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
   }
@@ -285,10 +286,12 @@ export async function importRows(file, start, standard = small) {
 }
 export async function readForms(file, columns) {
   check(file && !Array.isArray(file) && /\.(xlsx|pdf)$/i.test(file.name), '每次请选择一份 Excel 或 PDF 报表')
-  const skipped = []
-  const sheets = await read(file, { type: 'forms', skipped, columns })
+  const skipped = [],
+    equityPages = []
+  const sheets = await read(file, { type: 'forms', skipped, equityPages, columns })
   const warnings = skipped.length
     ? [file.name + ' 第 ' + skipped.join('、') + ' 页按封面或目录跳过，请核对。']
     : []
+  if (equityPages.length) warnings.push(equityNotice(equityPages))
   return { sheets, warnings }
 }

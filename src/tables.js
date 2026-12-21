@@ -376,7 +376,30 @@ function continuation(lines, previous) {
   const items = new Set([small, general].flatMap((s) => s.names[kind].slice(1).map(label)))
   return lines.some((l) => l.parts.some((p) => numeric(p.t)) && l.parts.some((p) => items.has(label(p.t))))
 }
+function isEquityPage(lines, followingEquity) {
+  const heading = clean(
+    lines
+      .slice(0, 8)
+      .map((l) => l.text)
+      .join(''),
+  )
+  if (titleOf(heading) >= 0 || /目录|封面/.test(heading)) return false
+  if (/所有者权益(?:\(或?股东权益\))?变动表|股东权益变动表|会企0?4表/.test(heading)) return true
+  // A page break can split the equity statement without repeating its title.
+  // Require equity-specific rows or columns before skipping an untitled page.
+  if (!followingEquity) return false
+  if (/归属于母公司所有者权益|资本公积[^0-9]*盈余公积[^0-9]*未分配利润/.test(heading)) return true
+  const text = clean(lines.map((l) => l.text).join(''))
+  return (
+    /所有者权益内部结转|所有者投入和减少资本|资本公积转增资本|盈余公积弥补亏损|提取盈余公积/.test(text) ||
+    /三、本[年期]增减变动金额|四、本(?:年年|期期)末余额/.test(text)
+  )
+}
+export function equityNotice(pages) {
+  return pages.length ? '已跳过第 ' + pages.join('、') + ' 页的所有者权益变动表。' : ''
+}
 export function pdfTables(pages, options = {}) {
+  const equityPages = options.equityPages ?? []
   const sheets = []
   let previous, ledger
   for (const [index, lines] of pages.entries()) {
@@ -393,6 +416,11 @@ export function pdfTables(pages, options = {}) {
           check(ledger[0].join('|') === rows[0].join('|'), '流水续页列序与首页不同')
           ledger.push(...rows.slice(1))
         }
+        continue
+      }
+      if (!ledger && options.type !== 'ledger' && isEquityPage(lines, equityPages.at(-1) === index)) {
+        equityPages.push(index + 1)
+        previous = undefined
         continue
       }
       let header = statementHeader(lines)
@@ -493,6 +521,8 @@ export function pdfTables(pages, options = {}) {
       throw err
     }
   }
+  if (!sheets.length && equityPages.length)
+    throw Error(equityNotice(equityPages) + '未找到资产负债表、利润表或现金流量表')
   check(sheets.length, '未找到财务报表或流水，请选择包含明细和金额列的文件')
   return sheets
 }

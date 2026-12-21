@@ -109,3 +109,32 @@ test('现金期初核对区分单季和累计，不跨单位和期间匹配', ()
   pages[2][1] = line(20, ['编制单位：示例甲', '2025年第3季度', '单位：元'])
   assert.equal(hasCashHint(), false)
 })
+
+test('所有者权益变动表及续页仅保留原文，现金流量表沿用 PDF 页码', () => {
+  const pages = sample()
+  const original = auditPdf(pages)
+  pages.splice(
+    2,
+    0,
+    [
+      line(10, ['所有者权益变动表（适用执行企业会计准则的一般企业）']),
+      line(20, ['项目', '本期金额', '上期金额']),
+      line(30, ['年初余额', '987.65', '0']),
+    ],
+    [line(10, ['（四）所有者权益内部结转', '987.65', '0'])],
+  )
+  const audit = auditPdf(pages)
+  assert.deepEqual(
+    audit.reports.map((r) => r.rows),
+    original.reports.map((r) => r.rows),
+  )
+  assert.ok(audit.reports[2].pages.every((p) => p === 5))
+  const wb = new ExcelJS.Workbook()
+  assert.deepEqual(writeAudit(wb, audit), { errors: 0, warnings: 0 })
+  assert.deepEqual(
+    wb.worksheets.map((s) => s.name),
+    ['资产负债表', '利润表', '现金流量表', '核对清单', 'PDF 原文'],
+  )
+  assert.match(wb.getWorksheet('核对清单').getCell('A2').value, /已跳过第 3、4 页的所有者权益变动表/)
+  assert.match(wb.getWorksheet('PDF 原文').getColumn(3).values.join(''), /所有者权益内部结转.*987.65/)
+})

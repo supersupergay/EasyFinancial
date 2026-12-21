@@ -275,6 +275,31 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             assert '计算不符 1 处' in wb.read('xl/sharedStrings.xml').decode()
             assert '现金口径差异' in wb.read('xl/sharedStrings.xml').decode()
             assert any('原值减核对值 1.00 元' in wb.read(n).decode() for n in wb.namelist() if 'comments' in n and n.endswith('.xml'))
+        # Equity statement between the profit statement and cash flow statement.
+        equity_html=('<section><h3>所有者权益变动表（适用执行企业会计准则的一般企业）</h3>'
+            '<table><tr><th>项目</th><th>行次</th><th>本期金额</th><th>上期金额</th></tr>'
+            +tax_rows([['上年年末余额',1,'987.65',0]])+'</table></section>')
+        cash_start='<section><h3>现金流量表'
+        sample.set_content(original_html.replace(cash_start,equity_html+cash_start))
+        with_equity=Path(tmp)/'equity'/tax_file.name
+        with_equity.parent.mkdir()
+        sample.pdf(path=with_equity,format='A4')
+        converted=convert(with_equity,'equity')
+        with ZipFile(converted) as wb:
+            assert '已跳过第 3 页的所有者权益变动表' in wb.read('xl/sharedStrings.xml').decode()
+            assert '987.65' not in wb.read('xl/worksheets/sheet2.xml').decode()
+            assert '40.56' in wb.read('xl/worksheets/sheet3.xml').decode()
+        create('示例甲','2026-01','general')
+        click('uploadForms')
+        page.select_option('[name=source]','compare4')
+        page.set_input_files('[name=file]',with_equity)
+        save()
+        page.wait_for_selector('.review')
+        assert '已跳过第 3 页的所有者权益变动表' in page.inner_text('dialog')
+        save()
+        click('saveOpen')
+        compare=active()['open']['comparisons']['2025-Q4']
+        assert compare['p'][1]==23456 and compare['c'][3]==4056
         # A numbered profit statement and cash flow statement on pages 2 and 3.
         def numbered_pdf(number,first='本期金额',second='上期金额'):
             header=f'<th style="width:45%">项目</th><th style="width:10%">{number}</th><th>{first}</th><th>{second}</th>'
@@ -317,7 +342,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         duplicate=Path(tmp)/'copy'/tax_file.name
         duplicate.parent.mkdir()
         duplicate.write_bytes(wrong.read_bytes())
-        page.set_input_files('[name=pdf]',[tax_file,unknown,scan,duplicate])
+        page.set_input_files('[name=pdf]',[with_equity,unknown,scan,duplicate])
         assert page.locator('.batchRow').count()==4
         archive=download('partial.zip',save)
         with ZipFile(archive) as bundle:
@@ -327,6 +352,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
                     assert wb.testzip() is None
                     assert ('1235.56' in wb.read('xl/worksheets/sheet3.xml').decode())==bool(i)
         assert '已生成 2 份 · 待确认 1 份 · 失败 1 份' in page.inner_text('#auditStatus')
+        assert '已跳过第 3 页的所有者权益变动表' in page.inner_text('.batchRow:nth-child(1)')
         assert '无可识别文字' in page.inner_text('.batchRow:nth-child(3)')
         download('individual.xlsx',lambda:page.locator('.batchRow button').first.click())
         for n in [2,3]:

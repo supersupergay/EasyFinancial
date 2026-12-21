@@ -99,7 +99,7 @@ function writeReport(wb, report) {
   }
 }
 
-export function writeAudit(wb, { reports, pages, skipped }) {
+export function writeAudit(wb, { reports, pages, skipped, equityNotice = '' }) {
   let errors = 0,
     warnings = 0
   for (const report of reports) writeReport(wb, report)
@@ -109,7 +109,8 @@ export function writeAudit(wb, { reports, pages, skipped }) {
     [14, 24, 9, 34, 20, 19, 19, 19, 53],
     '财务报表核对清单',
     '红色代表计算不符，橙色代表待复核。差额为原值减核对值，单位为元。仅按 PDF 内可识别项目核对，空白和横线按零试算。原值未改动。一个错数可能涉及多条核对关系，结果不会随编辑更新。' +
-      (skipped.length ? '第 ' + skipped.join('、') + ' 页按封面或目录处理，详见 PDF 原文。' : ''),
+      (skipped.length ? '第 ' + skipped.join('、') + ' 页按封面或目录处理，详见 PDF 原文。' : '') +
+      equityNotice,
     [
       '核对结果',
       '工作表与单元格',
