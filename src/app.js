@@ -573,7 +573,7 @@ function exportDialog() {
     ${field('报表期间', `<select name="period">${periodOptions(true)}</select>`)}
     ${field('报表范围', '<select name="scope">' + formOptions.map((v, i) => option(i, v, tab >= 3 && tab <= 5 ? tab - 2 : 0)).join('') + '</select>')}
     ${field('导出方式', `<select name="format"><option value="excel">Excel 工作簿（.xlsx）</option>${window.saveReportPdf ? '<option value="pdf">保存 PDF 文件</option>' : ''}<option value="print">打印 / 另存为 PDF</option></select>`)}
-    ${notice('请确认期初、累计及比较数据已填完整，并核对各项余额。未填金额按零处理。一般企业月报、季报缺少上年同期数据时，对应比较栏留空。')}</div>`,
+    ${notice('请确认期初、累计及比较数据已填完整，并核对各项余额。未填金额按零处理。一般企业月报、季报缺少上年同期数据时，对应比较栏留空。<br>Excel 浅蓝色金额格含公式。修改明细后，请查看「核对清单」。')}</div>`,
     '确认导出',
     async (form) => {
       const { scope, format, period } = form.elements

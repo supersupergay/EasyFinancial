@@ -41,6 +41,11 @@ const label = (v) =>
     .replace(/^(购建固定资产无形资产和其他(?:长期|非流动)资产)所支付的现金$/, '$1支付的现金')
     // 只归一化这六项的措辞，保留收付方向和活动类别。
     .replace(/^(收到|支付)的?其[他它]与(经营|投资|筹资)活动(?:有关|相关)的现金$/, '$1其他与$2活动有关的现金')
+// The Shenzhen general-enterprise form leaves both per-share fields editable.
+// These are ratios, not profit amounts or cents to carry into the account book.
+export function perShare(name) {
+  return /^(?:基本|稀释)每股收益(?:\(元[/／]股\)|元[/／]股)?$/.test(label(name))
+}
 const numeric = (t) => /^(?:[+\-]?[\d,]+(?:\.\d+)?|\([\d,.]+\)|[—–-])$/.test(clean(t))
 function amount(v) {
   if (typeof v === 'number') {
@@ -141,8 +146,7 @@ function pdfSection(lines, heads, left, right, preserve, items) {
     const { y, row, h } = rows[j]
     if (hasValues(rows[j]) && !completeItem(row[0], items)) {
       const prev = merged.at(-1)
-      if (prev && !hasValues(prev) && y - prev.y < h * 0.94)
-        row[0] = merged.pop().row[0] + row[0]
+      if (prev && !hasValues(prev) && y - prev.y < h * 0.94) row[0] = merged.pop().row[0] + row[0]
       const next = rows[j + 1]
       if (next && !hasValues(next) && next.y - y < h * 0.94) {
         row[0] += next.row[0]
@@ -679,6 +683,7 @@ function readColumn(sheet, h, kind, col, s, context, adjustments, recalculate = 
     for (const off of bs ? [0, right] : [0]) {
       const v = row[off + col],
         name = label(row[off])
+      if (s === general && kind === 'p' && perShare(row[off])) continue
       if (!name && clean(v) === '') continue
       const ids = byName.get(name)
       if (!ids) {
@@ -1166,6 +1171,7 @@ export function statementColumns(sheets, standard) {
         for (const off of right > 0 ? [0, right] : [0]) {
           const name = clean(row[off]),
             key = label(name)
+          if (standard === general && kind === 'p' && perShare(name)) continue
           const id = known.get(key)?.find((n) => !seen.has(n))
           if (!id && !clean(row[off + col])) continue
           if (id) seen.add(id)

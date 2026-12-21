@@ -159,11 +159,17 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         q1=quarterly('2025','03','general1')
         q2=quarterly('2025','06','general2')
         assert '93.45' in page.inner_text('.paper') and '593.45' in page.inner_text('.paper')
+        with ZipFile(q2[0]) as ledger:
+            assert '核对清单' in ledger.read('xl/workbook.xml').decode()
+            assert 'ROUND(SUM(D7,D8' in ledger.read('xl/worksheets/sheet1.xml').decode()
+            assert 'COUNTIF' in ledger.read('xl/worksheets/sheet4.xml').decode()
         converted=convert(q2[1],'converted')
         with ZipFile(converted) as workbook:
             names=workbook.read('xl/workbook.xml').decode()
             assert all(title in names for title in ['现金流量表','利润表','资产负债表','核对清单','PDF 原文'])
             assert '计算不符 0 处' in workbook.read('xl/sharedStrings.xml').decode()
+            assert 'ROUND(SUM(' in workbook.read('xl/worksheets/sheet3.xml').decode()
+            assert 'conditionalFormatting' in workbook.read('xl/worksheets/sheet1.xml').decode()
         for file in [*q2,converted]:
             create('示例甲','2025-07','general')
             upload('uploadForms',file)

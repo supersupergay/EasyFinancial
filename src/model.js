@@ -475,7 +475,14 @@ export function reports(r, mode = 'month') {
   const date = year + '年' + Number(month) + '月' + lastDay(r.m) + '日'
   const stamp = quarterly ? quarterLabel(r.m) : year + '年' + (annual ? '' : Number(month) + '月')
   const { flows, comparative } = periodData(r, mode)
-  if (r.standard === 'general') return generalForms(r, mode, date, stamp, flows, comparative)
+  if (r.standard === 'general') {
+    const from = annual ? year + '-01' : quarterly ? shift(r.m, -2) : r.m
+    return generalForms(r, mode, date, stamp, flows, comparative).map((form) => ({
+      ...form,
+      startDate: from + '-01',
+      endDate: r.m + '-' + lastDay(r.m),
+    }))
+  }
   const flowHeaders = [
     '项目',
     '行次',

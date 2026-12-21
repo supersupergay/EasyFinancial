@@ -296,6 +296,7 @@ export function generalForms(r, mode, date, stamp, flows, comparative) {
   left.push(34)
   const side = (n) => (typeof n === 'string' ? [n, '', ''] : [B[n], b[n], y[n]])
   const balance = {
+    adjustments: [b, y].map((v) => ({ 73: v[73], 74: v[74] })),
     headers: [
       '资产',
       '期末余额',

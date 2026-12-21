@@ -60,7 +60,7 @@ export function convertDialog(dialog, modal, notice) {
         <div><b>待复核</b><span>现金口径差异、缺项或识别不确定</span></div>
       </div>
       <div id="auditStatus" aria-live="polite"></div>
-      ${notice('每份 PDF 生成一个保留原值和核对清单的 Excel。多份文件将打包下载为 ZIP。仅在本机处理，不写入账套。')}
+      ${notice('每份 PDF 生成一个 Excel，多份打包为 ZIP。修改明细后「核对清单」自动更新。有差异的合计默认保留原值，可在表内选择按明细重算。仅在本机处理，不写入账套。')}
     </div>`,
     '转换并下载',
     async (form) => {

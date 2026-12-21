@@ -1,12 +1,22 @@
 import { seq, sum } from './amounts.js'
 import { small, titles, money, check } from './model.js'
 import { general } from './general.js'
-import { amount, clean, companyOf, equityNotice, label, pdfTables, periodInfo, titleOf } from './tables.js'
+import {
+  amount,
+  clean,
+  companyOf,
+  equityNotice,
+  label,
+  pdfTables,
+  periodInfo,
+  perShare,
+  titleOf,
+} from './tables.js'
 
 // Signed item numbers. Check each printed subtotal against its immediate inputs,
 // so a typo in one subtotal does not rewrite every downstream balance.
 const minus = (a, b) => seq(a, b).map((i) => -i)
-const rules = {
+export const rules = {
   general: {
     b: {
       14: seq(1, 13),
@@ -141,7 +151,7 @@ function verify(report, column) {
   }
 }
 
-function inspect([meta, headers, ...rows], pages, sheetName) {
+function inspect([meta, headers, ...rows], pages, sheetName, firstRow = 4, offset = 0) {
   const kind = ['b', 'p', 'c'][titleOf(meta.join(''))]
   const standard = identify(meta, rows, kind)
   const report = {
@@ -186,7 +196,12 @@ function inspect([meta, headers, ...rows], pages, sheetName) {
           raw,
           header: column.title,
           page: pages[r],
-          address: String.fromCharCode(65 + j) + (r + 4),
+          address: String.fromCharCode(65 + j + offset) + (r + firstRow),
+        }
+        if (standard === general && kind === 'p' && perShare(name)) {
+          cell.perShare = true
+          report.cells.push(cell)
+          continue
         }
         report.cells.push(cell)
         if (id) column.items[id] = cell
@@ -225,7 +240,7 @@ function inspect([meta, headers, ...rows], pages, sheetName) {
   return report
 }
 
-function reconcileCash(reports) {
+export function* cashPairs(reports) {
   for (const cash of reports.filter((r) => r.kind === 'c')) {
     const { period, company, standard: s } = cash
     if (!period.end) continue
@@ -253,14 +268,40 @@ function reconcileCash(reports) {
         const a = balance?.[1],
           b = col.items[start ? s.begin : s.end]
         if (a?.value == null || b?.value == null) continue
-        const comparable = s.cash({ 1: a.value, 73: balance[73]?.value ?? 0, 74: balance[74]?.value ?? 0 })
-        if (comparable === b.value) continue
-        const tip = '现金口径差异，请核对受限资金和现金等价物。对照 '
-        addFinding(cash, b, '待复核', tip + bs.sheetName + '!' + a.address, comparable)
-        addFinding(bs, a, '待复核', tip + cash.sheetName + '!' + b.address, b.value)
+        yield { cash, bs, balance, a, b, start }
       }
     }
   }
+}
+
+function reconcileCash(reports) {
+  for (const { cash, bs, balance, a, b } of cashPairs(reports)) {
+    const comparable = cash.standard.cash({
+      1: a.value,
+      73: balance[73]?.value ?? 0,
+      74: balance[74]?.value ?? 0,
+    })
+    if (comparable === b.value) continue
+    const tip = '现金口径差异，请核对受限资金和现金等价物。对照 '
+    addFinding(cash, b, '待复核', tip + bs.sheetName + '!' + a.address, comparable)
+    addFinding(bs, a, '待复核', tip + cash.sheetName + '!' + b.address, b.value)
+  }
+}
+
+// Native statements have a separate form-code row. Row numbers and money are
+// different units here, unlike PDF text where both have already been printed.
+export function inspectForms(forms) {
+  return forms.map(({ title, code, date, headers, rows, adjustments, general }) => {
+    const printed = rows.map((row) =>
+      row.map((value, j) =>
+        typeof value === 'number' ? (headers[j] === '行次' ? String(value) : money(value, false)) : value,
+      ),
+    )
+    return {
+      ...inspect([[title, code, date], headers, ...printed], [], title, general ? 6 : 5, general ? 1 : 0),
+      adjustments,
+    }
+  })
 }
 
 export function auditPdf(pages, columns) {
