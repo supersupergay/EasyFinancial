@@ -1,3 +1,5 @@
+import { auditPdf } from './audit.js'
+import { writeAudit } from './auditWorkbook.js'
 import { extractPdf } from './pdf.js'
 import { pdfTables } from './tables.js'
 import { check, money, cents, titles, small, entry, custom, validateEntry, totals } from './model.js'
@@ -9,6 +11,21 @@ export function download(data, name, type = 'application/octet-stream') {
   link.download = name.replace(/[\\/:*?"<>|]/g, '_')
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 30000)
+}
+export async function convertReport(file) {
+  check(file && /\.pdf$/i.test(file.name), '请选择一份财务报表 PDF')
+  check(file.size < 10 * 1024 * 1024, '请选择小于 10 MB 的 PDF')
+  const audit = auditPdf(await extractPdf(file))
+  const wb = new ExcelJS.Workbook()
+  const counts = writeAudit(wb, audit)
+  const data = await wb.xlsx.writeBuffer()
+  const filename = file.name.slice(0, -4) + '_核对.xlsx'
+  return {
+    ...counts,
+    filename,
+    forms: audit.reports.map((r) => r.sheetName),
+    save: () => download(data, filename, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+  }
 }
 async function save(wb, name) {
   download(
@@ -194,12 +211,21 @@ async function read(file, options) {
   check(/\.xlsx$/i.test(file.name), '请选择 .xlsx 文件')
   const wb = new ExcelJS.Workbook()
   await wb.xlsx.load(await file.arrayBuffer())
-  return wb.worksheets.map((s) => {
-    check(s.rowCount < 50001, '单张工作表超过 50000 行')
-    const rows = []
-    s.eachRow((r) => rows.push(Array.from({ length: 8 }, (_, j) => value(r.getCell(j + 1)))))
-    return rows
-  })
+  return wb.worksheets
+    .filter(
+      (s) =>
+        !(
+          options?.type === 'forms' &&
+          ((s.name === '核对清单' && s.getCell('A1').value === '财务报表核对清单') ||
+            (s.name === 'PDF 原文' && s.getCell('A1').value === 'PDF 文字提取记录'))
+        ),
+    )
+    .map((s) => {
+      check(s.rowCount < 50001, '单张工作表超过 50000 行')
+      const rows = []
+      s.eachRow((r) => rows.push(Array.from({ length: 8 }, (_, j) => value(r.getCell(j + 1)))))
+      return rows
+    })
 }
 
 function amount(v) {

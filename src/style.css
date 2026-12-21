@@ -1673,3 +1673,34 @@ dialog.importReview {
     display: none;
   }
 }
+.auditLegend {
+  display: grid;
+  gap: 10px;
+  font-size: 13px;
+  color: #526078;
+}
+.auditLegend div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.auditLegend b {
+  min-width: 74px;
+  text-align: center;
+  padding: 5px 8px;
+  color: #b42318;
+  background: #fee4e2;
+  border-radius: 6px;
+}
+.auditLegend div + div b {
+  color: #98520d;
+  background: #fff0cd;
+}
+#auditStatus {
+  line-height: 1.8;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+#auditStatus:empty {
+  display: none;
+}

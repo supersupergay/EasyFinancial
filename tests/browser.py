@@ -71,6 +71,15 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.pdf(path=pdf,prefer_css_page_size=True)
         assert page.locator('#print .paper').count()==3
         return [excel,pdf]
+    def convert(pdf, name):
+        original=active()
+        click('pdfToExcel')
+        page.set_input_files('[name=pdf]',pdf)
+        output=download(name+'.xlsx',save)
+        assert '核对.xlsx' in page.inner_text('#auditStatus')
+        assert active()==original
+        click('close')
+        return output
     def active():
         state=json.loads(page.evaluate('localStorage.getItem("easyfinancial.v1")'))
         return next(b for b in state['books'] if b['id']==state['active'])
@@ -149,7 +158,12 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         q1=quarterly('2025','03','general1')
         q2=quarterly('2025','06','general2')
         assert '93.45' in page.inner_text('.paper') and '593.45' in page.inner_text('.paper')
-        for file in q2:
+        converted=convert(q2[1],'converted')
+        with ZipFile(converted) as workbook:
+            names=workbook.read('xl/workbook.xml').decode()
+            assert all(title in names for title in ['现金流量表','利润表','资产负债表','核对清单','PDF 原文'])
+            assert '计算不符 0 处' in workbook.read('xl/sharedStrings.xml').decode()
+        for file in [*q2,converted]:
             create('示例甲','2025-07','general')
             upload('uploadForms',file)
             click('saveOpen')
@@ -250,6 +264,17 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             + tax_page('利润表',2,flow_header,profit) + tax_page('现金流量表',3,flow_header,cash)+'</html>')
         tax_file=Path(tmp)/'tax.pdf'
         sample.pdf(path=tax_file,format='A4')
+        original_html=sample.content()
+        sample.set_content(original_html.replace('期末现金及现金等价物余额</td><td>1,234.56','期末现金及现金等价物余额</td><td>1,235.56'))
+        wrong=Path(tmp)/'wrong.pdf'
+        sample.pdf(path=wrong,format='A4')
+        flagged=convert(wrong,'flagged')
+        with ZipFile(flagged) as wb:
+            assert '1235.56' in wb.read('xl/worksheets/sheet3.xml').decode()
+            assert '计算不符 1 处' in wb.read('xl/sharedStrings.xml').decode()
+            assert '现金口径差异' in wb.read('xl/sharedStrings.xml').decode()
+            assert any('原值减核对值 1.00 元' in wb.read(n).decode() for n in wb.namelist() if 'comments' in n and n.endswith('.xml'))
+        sample.set_content(original_html)
         create('示例甲','2026-01','general')
         before=active()
         click('uploadForms')

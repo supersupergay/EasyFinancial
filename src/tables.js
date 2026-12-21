@@ -77,7 +77,7 @@ function ledgerRows(lines, h) {
 }
 // Find amount columns from their printed headers, not from the number of non-empty cells.
 // Read the two halves of a balance sheet separately so a wrapped name cannot shift amounts.
-function pdfSection(lines, heads, left, right) {
+function pdfSection(lines, heads, left, right, preserve) {
   const cols = heads.map(center)
   const rows = []
   for (const { y, parts } of lines) {
@@ -89,8 +89,8 @@ function pdfSection(lines, heads, left, right) {
       if (numeric(t)) {
         const i = nearest(center(p), cols) + 1
         check(!row[i], 'PDF 同一栏检测到多笔金额，请用 Excel 核对')
-        row[i] = t
-      } else row[0] += t
+        row[i] = preserve ? p.t : t
+      } else row[0] += preserve ? p.t.replace(/[\u2e80-\u2fdf]/g, clean) : t
     }
     rows.push({ y, row, h: group[0].height })
   }
@@ -109,11 +109,11 @@ function pdfSection(lines, heads, left, right) {
     }
     merged.push({ row, y })
   }
-  return merged
-    .map(({ row }) => row)
-    .filter(
-      (row) => row[0] || row.slice(1).filter(Boolean).length > 1 || row.slice(1).some((v) => v.includes('.')),
-    )
+  if (preserve) return merged
+  return merged.filter(
+    ({ row }) =>
+      row[0] || row.slice(1).filter(Boolean).length > 1 || row.slice(1).some((v) => v.includes('.')),
+  )
 }
 // Keep the horizontal position of each printed column, even when PDF.js
 // joins neighbouring cells or the issuer wraps the text onto several lines.
@@ -335,10 +335,29 @@ export function pdfTables(pages, options = {}) {
         ? center(heads[count - 1]) + (center(heads[count - 1]) - center(heads[count - 2])) / 2
         : Infinity
       const data = header ? lines.slice(header.end + 1) : lines.slice(firstRow)
+      const sides = []
       for (const side of bs ? [0, 1] : [0]) {
         const group = heads.slice(side * count, (side + 1) * count)
-        const section = pdfSection(data, group, side ? split : 0, side ? Infinity : split)
-        for (const r of section) previous.sheet.push(side ? [...Array(count + 1).fill(''), ...r] : r)
+        const section = pdfSection(data, group, side ? split : 0, side ? Infinity : split, !!options.layout)
+        sides.push(section)
+        if (!options.layout)
+          for (const { row } of section)
+            previous.sheet.push(side ? [...Array(count + 1).fill(''), ...row] : row)
+      }
+      // For conversion align the two printed halves by baseline, keeping blank cells.
+      if (options.layout) {
+        const pageNumbers = (options.layout[sheets.length - 1] ??= [])
+        const [left, right = []] = sides
+        const blank = Array(count + 1).fill('')
+        let l = 0,
+          r = 0
+        while (l < left.length || r < right.length) {
+          const delta = (left[l]?.y ?? Infinity) - (right[r]?.y ?? Infinity)
+          const first = delta <= 3 ? left[l++].row : blank
+          const second = delta >= -3 ? right[r++].row : blank
+          previous.sheet.push(bs ? [...first, ...second] : first)
+          pageNumbers.push(index + 1)
+        }
       }
     } catch (err) {
       throw Error('第 ' + (index + 1) + ' 页 · ' + err.message)
@@ -961,3 +980,5 @@ export function statementColumns(sheets, standard) {
   }
   return columns
 }
+
+export { clean, label, amount, titleOf, periodInfo, companyOf }
