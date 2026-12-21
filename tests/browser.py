@@ -280,13 +280,24 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             '<table><tr><th>项目</th><th>行次</th><th>本期金额</th><th>上期金额</th></tr>'
             +tax_rows([['上年年末余额',1,'987.65',0]])+'</table></section>')
         cash_start='<section><h3>现金流量表'
-        sample.set_content(original_html.replace(cash_start,equity_html+cash_start))
+        # The two right-hand totals wrap at different positions with centered amounts.
+        wrapped=original_html.replace('负债和所有者权益（或股东权益）总计','负债和所有者<br>权益（或股<br>东权益）总计')
+        wrapped=wrapped.replace('所有者权益（或股东权益）合计','所有者权益（或股东<br>权益）合计')
+        investments=tax_rows([['收回投资收到的现金','27.31',0],['投资活动现金流入小计','27.31',0],
+            ['购建固定资产、无形资产和<br>其他长期资产所支付的现金','27.31',0],['投资活动现金流出小计','27.31',0]])
+        marker='<tr><td>投资活动产生的现金流量净额'
+        wrapped=wrapped.replace(marker,investments+marker)
+        sample.set_content(wrapped.replace(cash_start,equity_html+cash_start))
         with_equity=Path(tmp)/'equity'/tax_file.name
         with_equity.parent.mkdir()
         sample.pdf(path=with_equity,format='A4')
         converted=convert(with_equity,'equity')
         with ZipFile(converted) as wb:
-            assert '已跳过第 3 页的所有者权益变动表' in wb.read('xl/sharedStrings.xml').decode()
+            strings=wb.read('xl/sharedStrings.xml').decode()
+            assert '已跳过第 3 页的所有者权益变动表' in strings
+            assert '负债和所有者权益（或股东权益）总计' in strings
+            assert '购建固定资产、无形资产和其他长期资产所支付的现金' in strings
+            assert '未匹配到报表项目' not in strings
             assert '987.65' not in wb.read('xl/worksheets/sheet2.xml').decode()
             assert '40.56' in wb.read('xl/worksheets/sheet3.xml').decode()
         create('示例甲','2026-01','general')
@@ -300,6 +311,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         click('saveOpen')
         compare=active()['open']['comparisons']['2025-Q4']
         assert compare['p'][1]==23456 and compare['c'][3]==4056
+        assert compare['c'][17]==2731 and compare['c'][21]==2731
         # A numbered profit statement and cash flow statement on pages 2 and 3.
         def numbered_pdf(number,first='本期金额',second='上期金额'):
             header=f'<th style="width:45%">项目</th><th style="width:10%">{number}</th><th>{first}</th><th>{second}</th>'

@@ -164,3 +164,74 @@ test('所有者权益变动表不拼入利润表，真正的续页仍校验金�
   assert.deepEqual(pdfTables([equity, last, page]), pdfTables([page]))
   assert.throws(() => pdfTables([page, last]), /第 2 页.*表头/)
 })
+
+test('资产负债表右侧总计跨行，按金额所在行对齐并保留两列原值', () => {
+  const top = [
+    line(10, [180, '资产负债表']),
+    line(
+      30,
+      [42, '资产'],
+      [120, '期末余额'],
+      [200, '上年年末余额'],
+      [325, '负债和所有者权益'],
+      [440, '期末余额'],
+      [525, '上年年末余额'],
+    ),
+    line(50, [320, '所有者权益（或股东权益）合计'], [440, '80.01'], [525, '70.02']),
+  ]
+  const amounts = [
+    [40, '资产总计'],
+    [120, '98.76'],
+    [200, '0'],
+    [440, '98.76'],
+    [525, '0'],
+  ]
+  const total = '负债和所有者权益（或股东权益）总计'
+  for (const fragments of [
+    ['负债和所有者权益（或股东权益）', '总计'],
+    ['负债和所有者', '权益（或股', '东权益）总计'],
+    ['负债和', '所有者权益', '（或股东权益）', '总计'],
+  ]) {
+    for (let i = 0; i < fragments.length; i++) {
+      const rows = fragments.map((name, j) => line(70 + 13 * j, [320, name], ...(i === j ? amounts : [])))
+      const [sheet] = pdfTables([[...top, ...rows]], { layout: [] })
+      assert.equal(sheet.length, 4)
+      assert.deepEqual(sheet.at(-1), ['资产总计', '98.76', '0', total, '98.76', '0'])
+      assert.deepEqual(pdfTables([[...top, ...rows]])[0].at(-1), [
+        '',
+        '',
+        '',
+        '负债和所有者权益(或股东权益)总计',
+        '98.76',
+        '0',
+      ])
+    }
+  }
+  const centered = [
+    line(70, [320, '实收资本']),
+    line(76, [440, '80.01'], [525, '70.02']),
+    line(82, [320, '（或股本）']),
+    line(104, [320, '负债和所有者权益']),
+    line(113, ...amounts),
+    line(122, [320, '（或股东权益）总计']),
+  ]
+  const [aligned] = pdfTables([[...top, ...centered]], { layout: [] })
+  assert.deepEqual(aligned.at(-2).slice(3), ['实收资本（或股本）', '80.01', '70.02'])
+  assert.deepEqual(aligned.at(-1), ['资产总计', '98.76', '0', total, '98.76', '0'])
+  const both = [
+    line(70, [320, '负债和所有者权益'], [440, '98.76']),
+    line(83, [320, '（或股东权益）总计'], [440, '12.34']),
+  ]
+  const [sheet] = pdfTables([[...top, ...both]], { layout: [] })
+  assert.deepEqual(
+    sheet.slice(-2).map((row) => row[4]),
+    ['98.76', '12.34'],
+  )
+})
+
+test('利润表的填列说明尚未闭合时，不能把末行和金额拆成另一项', () => {
+  const page = profit(1, '10.00')
+  const name = '以摊余成本计量的金融资产终止确认收益（损失以“-”号填'
+  page.push(line(150, [140, name]), line(156, [245, '0'], [345, '0']), line(162, [80, '列）']))
+  assert.deepEqual(pdfTables([page], { layout: [] })[0].at(-1), [name + '列）', '0', '0'])
+})

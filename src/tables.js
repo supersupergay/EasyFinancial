@@ -38,6 +38,7 @@ const label = (v) =>
     .replace(/[:、,.“”"\-]/g, '')
     .replace('营业税金及附加', '税金及附加')
     .replace('和股东权益', '和所有者权益')
+    .replace(/^(购建固定资产无形资产和其他(?:长期|非流动)资产)所支付的现金$/, '$1支付的现金')
     // 只归一化这六项的措辞，保留收付方向和活动类别。
     .replace(/^(收到|支付)的?其[他它]与(经营|投资|筹资)活动(?:有关|相关)的现金$/, '$1其他与$2活动有关的现金')
 const numeric = (t) => /^(?:[+\-]?[\d,]+(?:\.\d+)?|\([\d,.]+\)|[—–-])$/.test(clean(t))
@@ -75,9 +76,42 @@ function ledgerRows(lines, h) {
   }
   return rows
 }
+const statementItems = Object.fromEntries(
+  ['b', 'p', 'c'].map((kind) => [
+    kind,
+    new Set([small, general].flatMap((s) => s.names[kind].slice(1).map(label))),
+  ]),
+)
+const hasValues = ({ row }) => row.slice(1).some(Boolean)
+// label() ignores profit statement notes, even when their closing bracket is on a later line.
+const completeItem = (name, items) => !/\([^)]*$/.test(clean(name)) && items.has(label(name))
+
+// A wrapped label may sit above, below or on both sides of the amount baseline.
+// Only join fragments that spell a known item in this statement and share one value row.
+function wrappedItem(rows, start, items) {
+  const first = rows[start]
+  let name = first.row[0]
+  if (!name || completeItem(name, items)) return
+  let values = hasValues(first) ? first : null
+  for (let i = start + 1; i < rows.length && i <= start + 5; i++) {
+    const part = rows[i],
+      prev = rows[i - 1]
+    if (part.y - prev.y > 2.5 * Math.max(part.h, prev.h)) break
+    if (hasValues(part)) {
+      if (values) break
+      values = part
+    }
+    name += part.row[0]
+    if (completeItem(name, items)) {
+      if (!values) break
+      return { row: [name, ...values.row.slice(1)], y: values.y, end: i }
+    }
+  }
+}
+
 // Find amount columns from their printed headers, not from the number of non-empty cells.
 // Read the two halves of a balance sheet separately so a wrapped name cannot shift amounts.
-function pdfSection(lines, heads, left, right, preserve) {
+function pdfSection(lines, heads, left, right, preserve, items) {
   const cols = heads.map(center)
   const rows = []
   for (const { y, parts } of lines) {
@@ -98,13 +132,19 @@ function pdfSection(lines, heads, left, right, preserve) {
   }
   const merged = []
   for (let j = 0; j < rows.length; j++) {
+    const wrapped = wrappedItem(rows, j, items)
+    if (wrapped) {
+      merged.push(wrapped)
+      j = wrapped.end
+      continue
+    }
     const { y, row, h } = rows[j]
-    if (row.slice(1).some(Boolean)) {
+    if (hasValues(rows[j]) && !completeItem(row[0], items)) {
       const prev = merged.at(-1)
-      if (prev && !prev.row.slice(1).some(Boolean) && y - prev.y < h * 0.94)
+      if (prev && !hasValues(prev) && y - prev.y < h * 0.94)
         row[0] = merged.pop().row[0] + row[0]
       const next = rows[j + 1]
-      if (next && !next.row.slice(1).some(Boolean) && next.y - y < h * 0.94) {
+      if (next && !hasValues(next) && next.y - y < h * 0.94) {
         row[0] += next.row[0]
         j++
       }
@@ -255,7 +295,7 @@ export const flowColumnChoices = [
 ].filter((name) => name.endsWith('金额') || /^(行次|栏次|附注)$/.test(name))
 function recoverFlowHeader(lines, title, page, selected, parsed) {
   const kind = title === 1 ? 'p' : 'c'
-  const items = new Set([small, general].flatMap((s) => s.names[kind].slice(1).map(label)))
+  const items = statementItems[kind]
   const samples = []
   let first = -1
   for (const [index, line] of lines.entries()) {
@@ -373,7 +413,7 @@ function sameStatement(oldMeta, meta) {
 function continuation(lines, previous) {
   if (!previous) return false
   const kind = ['b', 'p', 'c'][previous.title]
-  const items = new Set([small, general].flatMap((s) => s.names[kind].slice(1).map(label)))
+  const items = statementItems[kind]
   return lines.some((l) => l.parts.some((p) => numeric(p.t)) && l.parts.some((p) => items.has(label(p.t))))
 }
 function isEquityPage(lines, followingEquity) {
@@ -492,10 +532,18 @@ export function pdfTables(pages, options = {}) {
         ? center(heads[count - 1]) + (center(heads[count - 1]) - center(heads[count - 2])) / 2
         : Infinity
       const data = header ? lines.slice(header.end + 1) : lines.slice(firstRow)
+      const items = statementItems[['b', 'p', 'c'][previous.title]]
       const sides = []
       for (const side of bs ? [0, 1] : [0]) {
         const group = heads.slice(side * count, (side + 1) * count)
-        const section = pdfSection(data, group, side ? split : 0, side ? Infinity : split, !!options.layout)
+        const section = pdfSection(
+          data,
+          group,
+          side ? split : 0,
+          side ? Infinity : split,
+          !!options.layout,
+          items,
+        )
         sides.push(section)
         if (!options.layout)
           for (const { row } of section)

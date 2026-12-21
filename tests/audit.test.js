@@ -138,3 +138,18 @@ test('所有者权益变动表及续页仅保留原文，现金流量表沿用 P
   assert.match(wb.getWorksheet('核对清单').getCell('A2').value, /已跳过第 3、4 页的所有者权益变动表/)
   assert.match(wb.getWorksheet('PDF 原文').getColumn(3).values.join(''), /所有者权益内部结转.*987.65/)
 })
+
+test('现金流量表中购建长期资产所支付的现金跨行时计入流出小计，保留原措辞', () => {
+  const cash = sample()[2]
+  const i = cash.findIndex((l) => l.text.includes('购建固定资产'))
+  cash.splice(
+    i,
+    1,
+    line(cash[i].y - 10, ['购建固定资产、无形资产和']),
+    line(cash[i].y, ['其他长期资产所支付的现金', '27.31', '0']),
+  )
+  const report = auditPdf([cash]).reports[0]
+  assert.equal(report.columns[0].items[17]?.value, 2731)
+  assert.equal(report.columns[0].items[17].name, '购建固定资产、无形资产和其他长期资产所支付的现金')
+  assert.ok(report.findings.some((f) => f.cell.id === 21 && f.expected === 2731 && f.level === '计算不符'))
+})
