@@ -208,7 +208,7 @@ function inspect([meta, headers, ...rows], pages, sheetName) {
             ids ? '项目重复，未重复计入合计' : '未匹配到报表项目，未计入合计',
           )
         else if (
-          headers[off + 1] === '行次' &&
+          /^(?:行次|栏次)$/.test(headers[off + 1]) &&
           standard === small &&
           row[off + 1] &&
           Number(row[off + 1]) !== id
@@ -263,10 +263,10 @@ function reconcileCash(reports) {
   }
 }
 
-export function auditPdf(pages) {
+export function auditPdf(pages, columns) {
   const layout = [],
     skipped = []
-  const sheets = pdfTables(pages, { type: 'forms', layout, skipped })
+  const sheets = pdfTables(pages, { type: 'forms', layout, skipped, columns })
   const seen = new Map()
   const reports = sheets.map((sheet, i) => {
     const title = titles[titleOf(sheet[0].join(''))]

@@ -1,3 +1,4 @@
+import JSZip from 'jszip'
 import { auditPdf } from './audit.js'
 import { writeAudit } from './auditWorkbook.js'
 import { extractPdf } from './pdf.js'
@@ -12,20 +13,38 @@ export function download(data, name, type = 'application/octet-stream') {
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
-export async function convertReport(file) {
+export async function convertReport(file, columns) {
   check(file && /\.pdf$/i.test(file.name), '请选择一份财务报表 PDF')
   check(file.size < 10 * 1024 * 1024, '请选择小于 10 MB 的 PDF')
-  const audit = auditPdf(await extractPdf(file))
+  const audit = auditPdf(await extractPdf(file), columns)
   const wb = new ExcelJS.Workbook()
   const counts = writeAudit(wb, audit)
   const data = await wb.xlsx.writeBuffer()
   const filename = file.name.slice(0, -4) + '_核对.xlsx'
   return {
     ...counts,
+    data,
     filename,
     forms: audit.reports.map((r) => r.sheetName),
     save: () => download(data, filename, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
   }
+}
+export async function packageReports(results) {
+  const zip = new JSZip()
+  const used = new Set()
+  for (const { filename, data } of results) {
+    const stem = filename
+      .slice(0, -5)
+      .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+      .normalize('NFC')
+    let name = stem + '.xlsx',
+      n = 2
+    while (used.has(name.toLowerCase())) name = stem + ' (' + n++ + ').xlsx'
+    used.add(name.toLowerCase())
+    zip.file(name, data)
+  }
+  const archive = await zip.generateAsync({ type: 'blob', compression: 'STORE' })
+  return () => download(archive, '财务报表核对_' + results.length + '份.zip', 'application/zip')
 }
 async function save(wb, name) {
   download(
@@ -204,7 +223,8 @@ async function read(file, options) {
     try {
       return pdfTables(await extractPdf(file), options)
     } catch (err) {
-      throw Error(file.name + ' · ' + err.message)
+      err.message = file.name + ' · ' + err.message
+      throw err
     }
   }
   if (/\.csv$/i.test(file.name)) return [parseCSV(await file.text())]
@@ -263,10 +283,10 @@ export async function importRows(file, start, standard = small) {
       }
     })
 }
-export async function readForms(file) {
+export async function readForms(file, columns) {
   check(file && !Array.isArray(file) && /\.(xlsx|pdf)$/i.test(file.name), '每次请选择一份 Excel 或 PDF 报表')
   const skipped = []
-  const sheets = await read(file, { type: 'forms', skipped })
+  const sheets = await read(file, { type: 'forms', skipped, columns })
   const warnings = skipped.length
     ? [file.name + ' 第 ' + skipped.join('、') + ' 页按封面或目录跳过，请核对。']
     : []

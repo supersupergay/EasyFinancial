@@ -53,7 +53,7 @@ function mark(cell, level) {
 function writeReport(wb, report) {
   const { headers, rows, meta, standard, kind, cells, findings, sheetName } = report
   const widths = headers.map((h) =>
-    h === '行次' || h === '附注' ? 9 : h === '项目' ? 58 : /余额|金额/.test(h) ? 21 : 34,
+    /行次|栏次|附注/.test(h) ? 9 : h === '项目' ? 58 : /余额|金额/.test(h) ? 21 : 34,
   )
   const sheet = sheetFor(wb, sheetName, widths, sheetName, meta.join('  '), headers)
   rows.forEach((row, i) => {
@@ -65,7 +65,7 @@ function writeReport(wb, report) {
         i % 2 ? 'F3F7FC' : 'FFFFFF',
         '23374F',
         false,
-        /行次|附注/.test(headers[j]) ? 'center' : 'left',
+        /行次|栏次|附注/.test(headers[j]) ? 'center' : 'left',
       ),
     )
   })

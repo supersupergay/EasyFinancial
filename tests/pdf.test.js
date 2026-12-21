@@ -84,3 +84,55 @@ test('识别封面与无表头续页，拒绝陌生页、单位变化和错误�
   assert.throws(() => pdfTables([page], { type: 'ledger' }), /期初数据/)
   assert.throws(() => pdfTables([page, []]), /第 2 页.*无可识别文字/)
 })
+
+function numberedProfit(headers) {
+  return [
+    ...profit(1, '0').slice(0, 3),
+    ...headers,
+    ...['一、营业收入', '二、营业利润', '三、利润总额', '四、净利润'].map((name, i) =>
+      line(80 + i * 16, [65, name], [175, String(i + 1)], [245, '(15.27)'], [345, '99.00']),
+    ),
+  ]
+}
+test('利润表项目后的行次或栏次只用于编号，保留本期和上期原列序', () => {
+  for (const num of ['行次', '栏次']) {
+    for (const header of [
+      [line(50, [60, '项 目'], [175, num], [245, '本期金额'], [345, '上期金额'])],
+      [line(50, [60, '项目'], [175, num], [245, '本期金额（元）'], [345, '上期金额（元）'])],
+      [line(50, [60, '项目'], [175, num], [245, '本期金额\u200b'], [345, '上期金额'], [450, '单位：元'])],
+      [
+        line(50, [60, '项'], [175, num[0]], [245, '本期'], [345, '上期']),
+        line(61, [60, '目'], [175, '次'], [245, '金额'], [345, '金额']),
+      ],
+      [line(50, [200, '项目' + num + '本期金额上期金额'])],
+    ]) {
+      const page = numberedProfit(header)
+      const [sheet] = pdfTables([page])
+      assert.deepEqual(sheet[1], ['项目', num, '本期金额', '上期金额'])
+      assert.deepEqual(sheet[2], ['一、营业收入', '1', '(15.27)', '99.00'])
+      assert.equal(
+        parseStatements([sheet], '2025-04', opening(), { period: 'quarter1' }, general).open.p[1],
+        -1527,
+      )
+    }
+  }
+})
+
+test('表头不清时按页确认列名，保留反序、空白及原金额，禁止按金额大小猜测', () => {
+  const page = numberedProfit([line(52, [60, '项目'], [175, '栏次'], [245, '列甲'], [345, '列乙'])])
+  page.at(-1).parts.splice(2, 1)
+  const pages = [[line(20, [120, '财务报表封面'])], page]
+  assert.throws(
+    () => pdfTables(pages),
+    (err) =>
+      err.columnRequest?.page === 2 && err.columnRequest.samples[0].values.join('|') === '1|(15.27)|99.00',
+  )
+  const parse = (names) => pdfTables(pages, { columns: { 2: names } })
+  assert.throws(() => parse(['栏次', '本期金额', '本期金额']), /不同的列名/)
+  const [sheet] = parse(['栏次', '上期金额', '本期金额'])
+  assert.deepEqual(sheet.at(-1), ['四、净利润', '4', '', '99.00'])
+  assert.equal(
+    parseStatements([sheet], '2025-04', opening(), { period: 'quarter1' }, general).open.p[1],
+    9900,
+  )
+})

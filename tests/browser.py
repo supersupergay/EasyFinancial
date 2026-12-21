@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import os, json
 from playwright.sync_api import sync_playwright
 from zipfile import ZipFile
+from io import BytesIO
 
 with TemporaryDirectory() as tmp, sync_playwright() as pw:
     executable = os.getenv('CHROMIUM')
@@ -274,6 +275,68 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             assert '计算不符 1 处' in wb.read('xl/sharedStrings.xml').decode()
             assert '现金口径差异' in wb.read('xl/sharedStrings.xml').decode()
             assert any('原值减核对值 1.00 元' in wb.read(n).decode() for n in wb.namelist() if 'comments' in n and n.endswith('.xml'))
+        # A numbered profit statement and cash flow statement on pages 2 and 3.
+        def numbered_pdf(number,first='本期金额',second='上期金额'):
+            header=f'<th style="width:45%">项目</th><th style="width:10%">{number}</th><th>{first}</th><th>{second}</th>'
+            html=original_html
+            for content in [profit,cash]:
+                numbered=''.join('<tr>'+row.replace('</td>',f'</td><td>{i}</td>',1)
+                    for i,row in enumerate(content.split('<tr>')[1:],1))
+                html=html.replace(content,numbered)
+            html=html.replace(flow_header,header)
+            sample.set_content(html)
+            target=Path(tmp)/'numbered.pdf'
+            sample.pdf(path=target,format='A4')
+            return target
+        for label in ['栏次','行次']:
+            numbered=numbered_pdf(label)
+            converted=convert(numbered,'numbered-'+label)
+            with ZipFile(converted) as wb:
+                assert label in wb.read('xl/sharedStrings.xml').decode()
+                assert '234.56' in wb.read('xl/worksheets/sheet2.xml').decode()
+            create('示例甲','2026-01','general')
+            upload('uploadForms',numbered,'compare4')
+            click('saveOpen')
+            compare=active()['open']['comparisons']['2025-Q4']
+            assert compare['p'][1]==23456 and compare['c'][3]==4056
+        unknown=numbered_pdf('栏次','金额甲','金额乙')
+        before=active()
+        click('pdfToExcel')
+        page.set_input_files('[name=pdf]',unknown)
+        for n in [2,3]:
+            save()
+            page.wait_for_selector(f'[data-pdf-page="{n}"]')
+            for i,label in enumerate(['栏次','本期金额','上期金额']):
+                page.select_option(f'#col-{n}-{i}',label)
+        download('confirmed.xlsx',save)
+        assert active()==before
+        page.set_input_files('[name=pdf]',tax_file)
+        assert page.locator('.pdfColumns').count()==0
+        # Batch jobs isolate column choices and broken files, even for duplicate basenames.
+        assert page.locator('[name=pdf]').evaluate('(input)=>input.multiple')
+        duplicate=Path(tmp)/'copy'/tax_file.name
+        duplicate.parent.mkdir()
+        duplicate.write_bytes(wrong.read_bytes())
+        page.set_input_files('[name=pdf]',[tax_file,unknown,scan,duplicate])
+        assert page.locator('.batchRow').count()==4
+        archive=download('partial.zip',save)
+        with ZipFile(archive) as bundle:
+            assert bundle.namelist()==['tax_核对.xlsx','tax_核对 (2).xlsx'],bundle.namelist()
+            for i,item in enumerate(bundle.namelist()):
+                with ZipFile(BytesIO(bundle.read(item))) as wb:
+                    assert wb.testzip() is None
+                    assert ('1235.56' in wb.read('xl/worksheets/sheet3.xml').decode())==bool(i)
+        assert '已生成 2 份 · 待确认 1 份 · 失败 1 份' in page.inner_text('#auditStatus')
+        assert '无可识别文字' in page.inner_text('.batchRow:nth-child(3)')
+        download('individual.xlsx',lambda:page.locator('.batchRow button').first.click())
+        for n in [2,3]:
+            for i,label in enumerate(['栏次','本期金额','上期金额']):
+                page.select_option(f'#col-1-{n}-{i}',label)
+            archive=download('batch-'+str(n)+'.zip',save)
+        with ZipFile(archive) as bundle:
+            assert len(bundle.namelist())==3 and 'numbered_核对.xlsx' in bundle.namelist()
+        assert active()==before
+        click('close')
         sample.set_content(original_html)
         create('示例甲','2026-01','general')
         before=active()

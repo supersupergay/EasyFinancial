@@ -27,7 +27,7 @@ const clean = (v) =>
   String(v ?? '')
     .normalize('NFKC')
     .replace(/[\u2e80-\u2eff]/g, (ch) => radicals[ch] || ch)
-    .replace(/\s+/g, '')
+    .replace(/[\s\u200b-\u200f\u2060\ufeff]+/g, '')
     .replaceAll('−', '-')
 const label = (v) =>
   clean(v)
@@ -87,7 +87,9 @@ function pdfSection(lines, heads, left, right, preserve) {
     for (const p of group) {
       const t = clean(p.t)
       if (numeric(t)) {
-        const i = nearest(center(p), cols) + 1
+        const i =
+          (heads[0].limit == null ? nearest(center(p), cols) : heads.findIndex((h) => center(p) < h.limit)) +
+          1
         check(!row[i], 'PDF 同一栏检测到多笔金额，请用 Excel 核对')
         row[i] = preserve ? p.t : t
       } else row[0] += preserve ? p.t.replace(/[\u2e80-\u2fdf]/g, clean) : t
@@ -133,9 +135,10 @@ aliases(
   '本年年初至报告期末',
   '年初至报告期末',
 )
-aliases('本期金额', '本期发生额', '本期数')
-aliases('上期金额', '上期发生额', '上期数')
-aliases('行次', '行号')
+aliases('本期金额', '本期发生额', '本期数', '本期发生金额')
+aliases('上期金额', '上期发生额', '上期数', '上期发生金额')
+aliases('行次', '行号', '行次号')
+aliases('栏次', '栏号')
 aliases('附注')
 for (const word of [
   '本季度',
@@ -144,6 +147,7 @@ for (const word of [
   '本年',
   '上年',
   '上年同期',
+  '上期累计',
   '上年累计',
   '上年同期累计',
   '上季度',
@@ -167,10 +171,17 @@ const headerTokens = [
   '发生额',
 ].sort((a, b) => b.length - a.length)
 const headerChars = new Set(columnWords.join('') + '项目资产负债和所有者权益(或股东)')
+function headerText(value) {
+  return clean(value)
+    .replace(/单位:?(?:人民币)?元/g, '')
+    .replace(/[(\[](?:人民币)?元[)\]]/g, '')
+    .replace(/行次(?:\(或?栏次\)|[、/]栏次)/g, '行次')
+    .replace(/[|│丨]/g, '')
+}
 function headerCells(line) {
   const chars = []
   for (const p of line.parts) {
-    const t = clean(p.t)
+    const t = headerText(p.t)
     for (let i = 0; i < t.length; i++) {
       if (!headerChars.has(t[i])) return null
       chars.push({ x: p.x + (i * p.w) / t.length, w: p.w / t.length, t: t[i], height: p.height })
@@ -237,6 +248,111 @@ function statementHeader(lines) {
     if (best) return best
   }
 }
+// Recover flow headings only when several known rows agree on column positions.
+// Never infer the meaning or order of amounts from their values.
+export const flowColumnChoices = [
+  ...new Set(['行次', '栏次', '本期金额', '上期金额', ...columnNames.values()]),
+].filter((name) => name.endsWith('金额') || /^(行次|栏次|附注)$/.test(name))
+function recoverFlowHeader(lines, title, page, selected, parsed) {
+  const kind = title === 1 ? 'p' : 'c'
+  const items = new Set([small, general].flatMap((s) => s.names[kind].slice(1).map(label)))
+  const samples = []
+  let first = -1
+  for (const [index, line] of lines.entries()) {
+    const nums = line.parts.filter((p) => numeric(p.t))
+    const name = line.parts
+      .filter((p) => !numeric(p.t))
+      .map((p) => p.t)
+      .join('')
+    if (!items.has(label(name))) continue
+    if (first < 0) first = index
+    if (nums.length) samples.push({ name, nums })
+  }
+  const count = Math.max(0, ...samples.map((s) => s.nums.length))
+  const complete = samples.filter((s) => s.nums.length === count)
+  if (count < 1 || count > 6 || complete.length < 2) return parsed
+  // Adjacent amounts may be aligned towards their common gutter. Measure
+  // the gap between columns rather than assuming a typical number width.
+  if (parsed) {
+    const positions = parsed.heads.map(center)
+    if (
+      positions.length > count ||
+      (positions.length === count &&
+        complete.every((s) => s.nums.every((p, i) => nearest(center(p), positions) === i)))
+    )
+      return parsed
+  }
+  const limits = []
+  for (let i = 1; i < count; i++) {
+    const left = Math.max(...complete.map((s) => s.nums[i - 1].x + s.nums[i - 1].w))
+    const right = Math.min(...complete.map((s) => s.nums[i].x))
+    if (left >= right) return parsed
+    limits.push((left + right) / 2)
+  }
+  limits.push(Infinity)
+  const top = lines.slice(0, first)
+  const start = top.findIndex(
+    (l) =>
+      /项目|行次|栏次|附注|本期|上期|本年累计|本月金额|本季度金额/.test(clean(l.text)) && titleOf(l.text) < 0,
+  )
+  const end = top.findIndex(
+    (l, i) =>
+      /活动产生的现金流量[:：]?$/.test(clean(l.text)) ||
+      (start >= 0 && i >= start && l.parts.some((p) => numeric(p.t))),
+  )
+  const body = end < 0 ? first : end
+  if (body < 1) return parsed
+  let names = selected
+  if (!names && parsed?.heads.length === count) names = parsed.heads.map((p) => p.t)
+  if (!names && start >= 0) {
+    const words = columnWords
+      .filter((w) => flowColumnChoices.includes(columnNames.get(w)))
+      .sort((a, b) => b.length - a.length)
+    let text = headerText(
+      top
+        .slice(start, body)
+        .map((l) => l.text)
+        .join(''),
+    ).replace(/^项目/, '')
+    const found = []
+    while (text) {
+      const word = words.find((w) => text.startsWith(w))
+      if (!word) break
+      found.push(columnNames.get(word))
+      text = text.slice(word.length)
+    }
+    if (
+      !text &&
+      found.length === count &&
+      new Set(found).size === count &&
+      found.some((n) => n.startsWith('本'))
+    )
+      names = found
+  }
+  if (!names) {
+    const err = Error(titles[title] + '表头不完整，请按原表从左到右确认列名。')
+    err.columnRequest = {
+      page,
+      title: titles[title],
+      samples: complete.slice(0, 2).map((s) => ({ name: s.name, values: s.nums.map((p) => p.t) })),
+    }
+    throw err
+  }
+  check(
+    names.length === count &&
+      names.every((n) => flowColumnChoices.includes(n)) &&
+      new Set(names).size === count &&
+      names.some((n) => n.startsWith('本')),
+    '请为每列选择不同的列名，并保留本期或本年金额列',
+  )
+  return {
+    start: start >= 0 ? start : body,
+    end: body - 1,
+    bs: false,
+    heads: names.map((t, i) => ({ t, x: center(complete[0].nums[i]), w: 0, limit: limits[i] })),
+  }
+}
+
 function companyOf(meta) {
   return meta
     .join('')
@@ -279,13 +395,15 @@ export function pdfTables(pages, options = {}) {
         }
         continue
       }
-      const header = statementHeader(lines)
+      let header = statementHeader(lines)
       // On a continuation page, stop metadata at the first amount row.
       // Concatenated numbers such as 10.00 and 99.00 can look like dates.
       const firstRow = header ? -1 : lines.findIndex((l) => l.parts.some((p) => numeric(p.t)))
-      const meta = lines
-        .slice(0, header?.start ?? (firstRow < 0 ? lines.length : firstRow))
-        .flatMap((l) => l.parts.map((p) => clean(p.t)))
+      const metadata = (h) =>
+        lines
+          .slice(0, h?.start ?? (firstRow < 0 ? lines.length : firstRow))
+          .flatMap((l) => l.parts.map((p) => clean(p.t)))
+      let meta = metadata(header)
       const text = meta.join('')
       const title = titleOf(text)
       if (
@@ -307,21 +425,32 @@ export function pdfTables(pages, options = {}) {
           ? '这是财务报表，请通过「期初数据 → 导入往期报表」导入'
           : '流水 PDF 需按模板提供日期、业务类别、摘要、金额。银行对账单请先分类整理',
       )
-      if (!header) {
-        check(
-          (title < 0 || title === previous?.title) &&
-            !/期末余额|本期金额|本年累计|发生额/.test(text) &&
-            continuation(lines, previous),
-          (titles[title] || '') + '未识别 PDF 表头。请检查金额列能否复制，或改用保留原表列名的 Excel',
-        )
+      const continued =
+        !header &&
+        (title < 0 || title === previous?.title) &&
+        !/期末余额|本期金额|本年累计|发生额/.test(text) &&
+        continuation(lines, previous)
+      if (title > 0 && !continued && !header?.bs) {
+        const recovered = recoverFlowHeader(lines, title, index + 1, options.columns?.[index + 1], header)
+        if (recovered && !header) meta = metadata(recovered)
+        header = recovered
       }
+      check(
+        header || continued,
+        (titles[title] || '') +
+          '未识别 PDF 表头或无法定位金额列。请检查项目和金额是否可复制，扫描件请先离线识别文字。',
+      )
       const { heads, bs } = header || previous.header
       const count = bs ? heads.length / 2 : heads.length
       const names = heads.map((p) => p.t)
       const headers = [bs ? '资产' : '项目', ...names.slice(0, count)]
       if (bs) headers.push('负债和所有者权益', ...names.slice(count))
       if (previous && (title < 0 || previous.title === title)) {
-        check(previous.sheet[1].join('|') === headers.join('|'), '续页表头与上一页不一致，请核对金额列')
+        check(
+          previous.sheet[1].join('|').replaceAll('栏次', '行次') ===
+            headers.join('|').replaceAll('栏次', '行次'),
+          '续页表头与上一页不一致，请核对金额列',
+        )
         check(sameStatement(previous.sheet[0], meta), '同类报表的期间或单位不同，请分开导入')
         if (header) previous.header = header
       } else {
@@ -360,7 +489,8 @@ export function pdfTables(pages, options = {}) {
         }
       }
     } catch (err) {
-      throw Error('第 ' + (index + 1) + ' 页 · ' + err.message)
+      err.message = '第 ' + (index + 1) + ' 页 · ' + err.message
+      throw err
     }
   }
   check(sheets.length, '未找到财务报表或流水，请选择包含明细和金额列的文件')
@@ -479,7 +609,8 @@ function readColumn(sheet, h, kind, col, s, context, adjustments, recalculate = 
       }
       const id = ids.find((n) => !seen.has(n))
       check(id && (!bs || Boolean(off) === id >= s.liabilities), '报表项目重复或位置不符：' + name)
-      if (s === small && headers[off + 1] === '行次') check(Number(row[off + 1]) === id, '行次不符：' + name)
+      if (s === small && /^(?:行次|栏次)$/.test(headers[off + 1]))
+        check(Number(row[off + 1]) === id, '行次不符：' + name)
       seen.add(id)
       if (clean(v) !== '') populated = true
       if (/^[—–-]?$/.test(clean(v))) blank.add(id)

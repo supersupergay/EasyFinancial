@@ -19,11 +19,12 @@ import {
   cents,
   pad,
 } from './model.js'
+import { convertDialog, chosenColumns, confirmColumns, clearColumns } from './converter.js'
 import { editableCopy, editReport } from './review.js'
 import { importPeriods, missingReports, parseStatements } from './tables.js'
 import { demo, today, thisMonth, createBook } from './demo.js'
 import { icon, mark, esc, btn, monthLabel, cards, charts, ledger, paper } from './views.js'
-import { convertReport, download, exportForms, exportRows, readForms, importRows } from './files.js'
+import { download, exportForms, exportRows, readForms, importRows } from './files.js'
 
 const $ = (sel) => document.querySelector(sel)
 const root = $('#app'),
@@ -654,53 +655,6 @@ function reviewImport(data) {
   )
   $('#editReport').onclick = () => editReport(data, standard, modal, reviewImport)
 }
-function convertDialog() {
-  document.body.classList.remove('menu')
-  modal(
-    '财务报表 PDF 转 XLSX',
-    `
-    <div class="stack">
-      <label class="reportFiles">
-        ${icon('FileSpreadsheet', 28)}
-        <strong id="pdfName">选择财务报表 PDF</strong>
-        <span>文字版 PDF · 小于 10 MB · 最多 80 页</span>
-        <input type="file" name="pdf" accept=".pdf,application/pdf" aria-label="选择财务报表 PDF" required>
-      </label>
-      <div class="auditLegend">
-        <div><b>计算不符</b><span>明细与合计不符，或资产负债不平</span></div>
-        <div><b>待复核</b><span>现金口径差异、缺项或识别不确定</span></div>
-      </div>
-      <div id="auditStatus" aria-live="polite"></div>
-      ${notice('支持一般企业和小企业三张主表。原值保留在报表中，差额和依据列入「核对清单」。仅在本机处理，不写入账套。')}
-    </div>`,
-    '转换并下载',
-    async (form) => {
-      const status = form.querySelector('#auditStatus')
-      const input = form.elements.pdf
-      status.textContent = '正在提取报表并核对金额…'
-      input.disabled = true
-      try {
-        const result = await convertReport(input.files[0])
-        if (!form.isConnected || !dialog.open) return
-        result.save()
-        status.innerHTML = `<strong>${esc(result.filename)}</strong>
-      <div>${result.forms.map(esc).join('、')}</div>
-      <div>计算不符 ${result.errors} 处　·　待复核 ${result.warnings} 处</div>`
-      } catch (err) {
-        status.textContent = ''
-        if (form.isConnected && dialog.open) throw err
-      } finally {
-        input.disabled = false
-      }
-    },
-    'convertDialog',
-  )
-  dialog.querySelector('[name=pdf]').onchange = (e) => {
-    $('#pdfName').textContent = e.target.files[0]?.name || '选择财务报表 PDF'
-    $('#auditStatus').textContent = ''
-    $('#error').textContent = ''
-  }
-}
 function importDialog(kind) {
   const restore = kind === 'restore',
     flow = kind === 'import'
@@ -783,7 +737,8 @@ function importDialog(kind) {
       } else {
         const period = form.elements.source.selectedOptions[0]
         check(form.elements.file.files.length === 1, '每次只能导入一份报表文件')
-        const fileData = await readForms(file)
+        const fileData = await readForms(file, chosenColumns(form))
+        if (form.elements.file.files[0] !== file) return
         if (dialog.open && form.isConnected)
           reviewImport({ ...editableCopy(fileData), period: period.value, periodLabel: period.textContent })
       }
@@ -792,6 +747,7 @@ function importDialog(kind) {
   if (!flow && !restore) {
     const input = dialog.querySelector('[name=file]')
     input.addEventListener('change', () => {
+      clearColumns(input.form)
       const label = dialog.querySelector('#reportFileName')
       label.textContent = input.files[0]?.name || '选择报表文件'
     })
@@ -856,7 +812,7 @@ function act(action) {
       break
     }
     case 'pdfToExcel':
-      convertDialog()
+      convertDialog(dialog, modal, notice)
       break
     case 'help':
       help()
@@ -968,7 +924,9 @@ dialog.addEventListener('submit', async (e) => {
   try {
     await submitAction(e.target)
   } catch (err) {
-    fail(err)
+    if (!e.target.isConnected || !dialog.open) return
+    if (err.columnRequest) confirmColumns(e.target, err.columnRequest)
+    else fail(err)
   } finally {
     if (submit) submit.disabled = false
   }
