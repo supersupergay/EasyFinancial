@@ -997,6 +997,9 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
   }
   const periods = { p: new Map(), c: new Map() }
   const comparisonKey = (key) => compare && ['p', 'c', 'yp', 'yc'].includes(key)
+  // Annual and prior-month values otherwise survive only in editable
+  // opening fields. Save the checked amounts independently of later edits.
+  const archive = {}
   function accept(key, kind, values) {
     check(!found.has(key), '存在重复的报表')
     const comparison = comparisonKey(key)
@@ -1020,6 +1023,11 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
           .keys(key)
           .map((i) => [i, kind === 'b' && i > standard.total ? open[key][i] || 0 : values[i]]),
       )
+    if (source.period === 'year' || source.period === 'prior') {
+      const field = kind === 'b' ? (previousYear ? 'b' : key) : previousYear ? kind : 'y' + kind
+      archive[field] = values
+    }
+    if (compare && key === 'b') archive.b = values
     found.add(key)
   }
   for (const sheet of sheets) {
@@ -1069,13 +1077,34 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     }
     const col = (regex) => header.findIndex((v) => regex.test(v))
     if (index === 0) {
-      if (info.end !== target || (compare && !(jan && compare === 4))) continue
+      if (info.end !== target) continue
       const last = col(/^期末余额$/)
+      const first = col(/^(年初|上年年?末)余额$/)
+      // Comparative balance columns do not feed the opening. Keep only
+      // independently verified ones, without silently accepting adjustments.
+      const comparisonOnly = compare && !(jan && compare === 4)
+      if (comparisonOnly || previousYear || (jan && compare)) {
+        for (const [key, column] of comparisonOnly
+          ? [
+              ['b', last],
+              ['y', first],
+            ]
+          : [['y', first]]) {
+          if (column <= 0) continue
+          const notes = []
+          try {
+            const amounts = readColumn(sheet, h, kind, column, standard, name, notes)
+            if (!notes.length) archive[key] = amounts
+          } catch {
+            // Unused comparison data must not block the selected reporting period.
+          }
+        }
+      }
+      if (comparisonOnly) continue
       check(last > 0, '资产负债表缺少期末余额')
       if (quarter) recordQuarter('b', kind, read(last))
       else accept(previousYear && !jan ? 'y' : 'b', kind, read(last))
       if (!jan && !previousYear) {
-        const first = col(/^(年初|上年年?末)余额$/)
         check(first > 0, '资产负债表缺少年初余额')
         if (quarter) recordQuarter('y', kind, read(first))
         else accept('y', kind, read(first))
@@ -1190,6 +1219,12 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
   }
   check(found.size, '未找到对应报表，请核对文件类型、报表名称及期间')
   check(companies.size <= 1, '报表的编制单位不一致')
+  if (source.period && Object.keys(archive).length) {
+    result.filings ??= {}
+    const prior = { ...result.filings[source.period] }
+    if (archive.b) delete prior.y
+    result.filings[source.period] = { ...prior, ...archive }
+  }
   return {
     open: result,
     found: [...new Set([...found].map((key) => (comparisonKey(key) ? 'compare' : key)))],

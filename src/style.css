@@ -1777,3 +1777,74 @@ dialog.convertDialog.batch {
 .batchRow .pdfColumns {
   margin-top: 10px;
 }
+
+.granularity {
+  display: inline-flex;
+  border: 1px solid #dce3ee;
+  background: #edf1f8;
+  border-radius: 9px;
+  padding: 2px;
+}
+.granularity button {
+  color: #54647d;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 6px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.granularity button[aria-pressed=true] {
+  background: white;
+  box-shadow: 0 1px 4px #223a691a;
+  color: var(--blue);
+  font-weight: 600;
+}
+.granularity button:hover { color: var(--blue) }
+.fullYear {width:100%; margin-top:14px}
+.heading > .row:has(.granularity) {flex-wrap:wrap; gap:12px}
+@media(max-width: 510px){
+  .granularity {width:100%}
+  .granularity button {flex:1}
+}
+
+.historyLinks, .historyLinks b, .pastHead, .pastTabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.historyLinks {
+  margin-top: 14px;
+  background: #f7f9fd;
+  border-radius: 10px;
+  padding: 12px;
+}
+.historyLinks b {font-size: 13px; color: #334a6d; margin-right: 6px}
+.historyLinks button {height: 32px; font-size: 13px; gap: 4px; padding: 0 9px; background:white; border-color:#d7e3f9}
+dialog.pastDialog {width:min(820px,95vw)}
+.pastHead {justify-content:space-between; color:var(--muted); font-size:13px;overflow-wrap:anywhere}
+.pastTabs {margin:14px 0 6px}
+.pastTabs button {height:34px}
+.pastTabs button:disabled {opacity:.45}
+.pastHint {font-size:13px}
+.pastTable {
+  border:1px solid var(--line);
+  border-radius:9px;
+  overflow:auto;
+  max-height:55vh;
+  margin-top:12px;
+}
+.pastTable table {font-size:13px; font-variant-numeric:tabular-nums; width:100%;border-collapse: separate; border-spacing:0}
+.pastTable th, .pastTable td {text-align:right; padding:9px 14px; border-bottom:1px solid var(--line); white-space:nowrap}
+.pastTable th {position:sticky; top:0; background:#f1f5fb; color:#3e5070}
+.pastTable :is(th,td):first-child {text-align:left;white-space:normal;min-width:13em}
+.pastTable .subtotal, .pastTable .sideLabel {font-weight:600; background:#f3f7ff; color:#224d99}
+@media(max-width:600px) {
+  .pastTabs {gap:3px}
+  .pastTabs button {padding:0 7px;font-size:12px}
+  .pastTable :is(th,td) {padding:8px;font-size:12px}
+  .pastTable :is(th,td):first-child {min-width:8em}
+  .pastTable {max-height:45vh}
+}
+
+.partialNotice { margin-bottom: var(--gap); }

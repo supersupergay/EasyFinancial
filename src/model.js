@@ -295,6 +295,15 @@ export function validateBook(book) {
     )
     if (type === 'b') check(values[standard.assets] === values[standard.total], '历史资产负债表不平衡')
   }
+  for (const [period, data] of Object.entries(open.filings || {})) {
+    const fields =
+      period === 'year' ? ['b', 'y', 'p', 'c'] : period === 'prior' ? ['b', 'y', 'yp', 'yc'] : ['b', 'y']
+    check(/^(year|prior|compare[1-4])$/.test(period), '往期报表期间无效')
+    for (const [key, values] of Object.entries(data)) {
+      check(fields.includes(key), '往期报表列无效')
+      validateReport(key === 'y' ? 'b' : key.slice(-1), values, '往期报表')
+    }
+  }
   for (const [period, data] of Object.entries(open.comparisons || {})) {
     check(/^\d{4}-Q[1-4]$/.test(period), '比较期间无效')
     for (const [k, values] of Object.entries(data)) {

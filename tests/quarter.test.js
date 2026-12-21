@@ -1,3 +1,4 @@
+import { pastReports } from '../src/history.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { calculate, entry, opening, periodData, reports, validateBook, schema, custom } from '../src/model.js'
@@ -644,4 +645,52 @@ test('上年四季报只有单季数时列出缺口，补入年报后清除，�
   const fourth = parse(singleQuarter(b, '12'), 'compare4', compare)
   assert.deepEqual(gaps(fourth), ['2025年三季报（利润表、现金流量表）'])
   assert.deepEqual(gaps(parse(sheets({ ...b, period: '2025-12' }, 'year'), 'year', fourth)), [])
+})
+
+for (const id of ['general', 'small']) {
+  test(id + ' 核对后的年报按表保存，手工修改期初不改变报表，旧备份区分期初留存', () => {
+    const source = { ...example(id), period: '2025-12' }
+    const annual = sheets(source, 'year')
+    const b = createBook('示例甲', '2026-07', id)
+    const s = schema(b)
+    const parse = (data) => parseStatements(data, b.start, b.open, { period: 'year' }, s).open
+    b.open = parse([annual[1]])
+    assert.deepEqual(Object.keys(b.open.filings.year), ['p'])
+    b.open = parse([annual[0], annual[2]])
+    assert.ok(b.open.filings.year.b && b.open.filings.year.c)
+    assert.equal(b.open.filings.year.p[1], 56500)
+    assert.equal(b.open.filings.year.b[1], 153000)
+    assert.equal(b.open.filings.year.y[1], 0)
+    b.open.lp[1] = 100
+    const restored = JSON.parse(JSON.stringify(b))
+    validateBook(restored)
+    const view = () => pastReports(restored.open, b.start, s).find((item) => item.key === 'year')
+    assert.equal(view().columns.p[0][1][1], 56500)
+    assert.equal(view().retained, false)
+    restored.open.filings.year.p[s.profit] += 1
+    assert.throws(() => validateBook(restored), /往期报表/)
+    delete restored.open.filings
+    validateBook(restored)
+    assert.equal(view().retained, true)
+    assert.equal(view().columns.p[0][1][1], 100)
+    source.entries.push(entry('销售收款', '2025-12-01', '', 22, s))
+    b.open = parse([sheets(source, 'year')[1]])
+    assert.equal(b.open.filings.year.p[1], 56522)
+    assert.equal(b.open.filings.year.b[1], 153000)
+  })
+}
+test('当年季报与上年同期独立，校验未通过的辅助比较列不冒充已核对数据', () => {
+  const source = example()
+  const b = createBook('示例甲', '2026-07', 'general')
+  const data = sheets(source)
+  const bs = data[0]
+  bs.find((row) => row[0] === '资产总计')[1] += 1
+  b.open = parseStatements(data, b.start, b.open, { period: 'compare2' }, general).open
+  assert.equal(b.open.filings?.compare2?.b, undefined)
+  assert.equal(b.open.comparisons['2025-Q2'].p[1], 31500)
+  assert.deepEqual(b.open.b, {})
+  b.open = parseStatements(sheets(source), b.start, b.open, { period: 'compare2' }, general).open
+  assert.equal(b.open.filings.compare2.b[1], 148000)
+  assert.deepEqual(b.open.b, {})
+  validateBook(b)
 })

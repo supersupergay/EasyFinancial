@@ -59,6 +59,8 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     def quarterly(year,month,filename):
         click('period')
         click('quarter:'+year+'-'+month)
+        assert '季度' in page.inner_text('.period')
+        click('nav:4')
         assert page.input_value('#reportMode')=='quarter'
         click('nav:4')
         assert '本季度金额' in page.inner_text('.paper')
@@ -130,6 +132,11 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert active()['open']['y']['1']==10020
         assert active()['open']['c']['1']==2257
         assert active()['open']['p']['1']==2130
+        click('past:prior')
+        assert '122.77' in page.inner_text('.pastTable')
+        page.click('dialog [data-kind=p]')
+        assert '本年累计金额' in page.inner_text('.pastTable') and '21.30' in page.inner_text('.pastTable')
+        click('close')
         click('nav:3')
         assert '122.77' in page.inner_text('.paper')
         click('nav:4')
@@ -157,6 +164,26 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             page.select_option('[name=type]',t)
             page.fill('[name=amount]',v)
             save()
+        click('span:quarter')
+        assert page.inner_text('h1')=='账目流水' and page.inner_text('#count')=='共 6 笔'
+        click('nav:0')
+        assert '本季度收入' in page.inner_text('.cards') and '93.45' in page.inner_text('.cards')
+        assert page.locator('.tick').count()==3
+        click('period')
+        click('annual:2025')
+        assert '全年收入' in page.inner_text('.cards') and '593.45' in page.inner_text('.cards')
+        assert page.locator('.tick').count()==12
+        click('nav:1')
+        assert page.inner_text('#count')=='共 8 笔'
+        page.fill('#query','折旧')
+        assert page.inner_text('#count')=='共 1 笔'
+        page.fill('#query','')
+        with ZipFile(download('yearly.xlsx',lambda:click('rows'))) as wb:
+            assert len(ET.fromstring(wb.read('xl/worksheets/sheet1.xml')).findall('.//{*}row'))==9
+        click('edit:1')
+        assert page.input_value('[name=date]')=='2025-03-08'
+        save()
+        assert page.inner_text('.period')=='2025年' and page.inner_text('#count')=='共 8 笔'
         q1=quarterly('2025','03','general1')
         q2=quarterly('2025','06','general2')
         assert '93.45' in page.inner_text('.paper') and '593.45' in page.inner_text('.paper')
@@ -192,14 +219,38 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert '缺少导入' in page.inner_text('#openSummary')
         upload('uploadForms',q2[0],source='quarter2')
         assert '校验通过' in page.inner_text('.openingStats')
+        click('past:quarter2')
+        assert '尚未保存' in page.inner_text('.pastHint')
+        click('close')
         assert page.locator('.missingReports').count()==0
         click('saveOpen')
         assert active()['open']['p']['1']==62345 and active()['open']['b']['1']==166000
         assert len(active()['open']['quarters'])==2
+        page.reload()
+        click('nav:2')
+        before=active()
+        click('past:quarter2')
+        assert '1,660.00' in page.inner_text('.pastTable')
+        assert '尚未保存' not in page.inner_text('.pastHint')
+        page.click('dialog [data-kind=p]')
+        assert '本季度金额' in page.inner_text('.pastTable') and '本年累计金额' in page.inner_text('.pastTable')
+        assert '93.45' in page.inner_text('.pastTable') and '593.45' in page.inner_text('.pastTable')
+        page.select_option('.pastHead select','quarter1')
+        assert '500.00' in page.inner_text('.pastTable')
+        page.click('dialog [data-kind=c]')
+        assert '1,500.00' in page.inner_text('.pastTable')
+        assert not page.locator('.pastTable input').count()
+        click('close')
+        assert before==active()
         create('示例甲','2026-01','general')
         upload('uploadForms',q2[1],source='compare2')
         click('saveOpen')
         assert active()['open']['comparisons']['2025-Q2']['p'][24]==9345
+        click('past:compare2')
+        assert '1,660.00' in page.inner_text('.pastTable')
+        page.click('dialog [data-kind=p]')
+        assert '93.45' in page.inner_text('.pastTable')
+        click('close')
         click("nav:0")
         click('period')
         click('quarter:2026-06')
@@ -482,6 +533,15 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert active()==before
         click('saveOpen')
         assert active()['open']['lp']['1']==-38750 and active()['open']['lp']['26']==0
+        click('nav:7')
+        previous=active()
+        upload('restore',download('history.json',lambda:click('backup')))
+        assert active()['id']!=previous['id'] and active()['open']==previous['open']
+        click('nav:2')
+        click('past:year')
+        page.click('dialog [data-kind=p]')
+        assert '-387.50' in page.locator('.pastTable tr').filter(has_text='持续经营净利润').inner_text()
+        click('close')
         assert active()['open']['p']==before['open']['p']
         # Partial PDFs, followed by an internally balanced but conflicting cash statement.
         create('示例甲','2025-04','general')
@@ -494,11 +554,16 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             save()
             page.wait_for_selector('dialog .review')
         first_quarter_file('资产负债表',1,bs_header,balance)
+        assert page.locator('.historyLinks').count()==0
         assert '现金流量表' in page.inner_text('dialog .missingReports')
         assert '数据不符' not in page.inner_text('dialog')
         save()
         click('saveOpen')
         assert '缺少导入' in page.inner_text('#toast')
+        click('past:quarter1')
+        assert page.locator('dialog [data-kind=p]').is_disabled()
+        assert page.locator('dialog [data-kind=c]').is_disabled()
+        click('close')
         assert '数据不符' not in page.inner_text('#openSummary')
         first_quarter_file('现金流量表',3,flow_header,cash.replace('1,000.00','1,001.00').replace('1,234.56','1,235.56'))
         assert '2025年一季报（利润表）' in page.inner_text('dialog .missingReports')
@@ -514,12 +579,20 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert '校验通过' in page.inner_text('.openingStats')
         assert active()['open']['b']['1']==123456
         sample.close()
+        page.set_viewport_size({'width':390,'height':844})
+        click('past:quarter1')
+        assert page.locator('.pastDialog').evaluate('(d)=>d.scrollWidth<=d.clientWidth')
+        click('close')
+        page.set_viewport_size({'width':1440,'height':900})
         click('nav:0')
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth')<=390
+        click('span:year')
+        assert '仅统计启用后' in page.inner_text('main')
+        assert page.evaluate('document.documentElement.scrollWidth')<=390
         assert not errors,errors
         assert not [u for u in requests if not u.startswith('blob:') and u!=url],requests
-        print('通过：分次导入缺表和实际差异分别提示、单一期间选择、年报与四季报分开取数、上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、季末余额与同期比较、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
+        print('通过：按年季月查看概览及流水、往期报表只读查看、分次导入缺表和实际差异分别提示、单一期间选择、年报与四季报分开取数、上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、季末余额与同期比较、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
     except Exception:
         print(errors, page.locator('body').inner_text()[-400:])
         raise
