@@ -342,3 +342,47 @@ test('PDF 金额超过两位小数时保留原文，改正后可按数值和精�
   assert.ok(list.getCell('A' + i).formula.includes('ROUND(G' + i + ',2)'))
   assert.equal(profit.getCell('B22').formula, undefined)
 })
+
+test('资产负债表中间两栏粘连时，合计名称、四个金额及公式分别归位，原文不变', async () => {
+  const [page] = sample()
+  const row = page.find((l) => l.parts[0]?.t === '流动资产合计')
+  const [previous, liability] = row.parts.splice(2, 2)
+  row.parts.splice(2, 0, { ...previous, t: previous.t + liability.t, w: previous.w + liability.w })
+  const copy = structuredClone(page)
+  const audit = auditPdf([page])
+  assert.deepEqual(
+    audit.reports[0].rows.find((r) => r[0].startsWith('流动资产合计')),
+    ['流动资产合计', '587.66', '100.00', '流动负债合计', '600.00', '100.00'],
+  )
+  assert.deepEqual(audit.reports[0].findings, [])
+  assert.deepEqual(page, copy)
+  const file = new ExcelJS.Workbook()
+  writeAudit(file, audit)
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(await file.xlsx.writeBuffer())
+  const [bs, checks, raw] = wb.worksheets
+  const i = bs.getColumn(1).values.indexOf('流动资产合计')
+  assert.equal(bs.getCell('D' + i).value, '流动负债合计')
+  for (const [col, value] of [
+    ['B', 587.66],
+    ['C', 100],
+    ['E', 600],
+    ['F', 100],
+  ]) {
+    const cell = bs.getCell(col + i)
+    assert.ok(cell.formula.startsWith('ROUND(SUM(' + col))
+    assert.equal(cell.result, value)
+    assert.equal(cell.note, undefined)
+  }
+  assert.match(checks.getCell('E1').result, /计算不符 0 项.*待复核 0 项/)
+  assert.ok(raw.getColumn(3).values.some((v) => v?.includes('100.00流动负债合计')))
+  const [sheet] = pdfTables([page])
+  assert.deepEqual(
+    sheet.find((r) => r[0] === '流动资产合计'),
+    ['流动资产合计', '587.66', '100.00'],
+  )
+  assert.deepEqual(
+    sheet.find((r) => r[3] === '流动负债合计'),
+    ['', '', '', '流动负债合计', '600.00', '100.00'],
+  )
+})

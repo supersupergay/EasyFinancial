@@ -5,6 +5,7 @@ import os, json
 from playwright.sync_api import sync_playwright
 from zipfile import ZipFile
 from io import BytesIO
+from xml.etree import ElementTree as ET
 
 with TemporaryDirectory() as tmp, sync_playwright() as pw:
     executable = os.getenv('CHROMIUM')
@@ -272,6 +273,23 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         tax_file=Path(tmp)/'tax.pdf'
         sample.pdf(path=tax_file,format='A4')
         original_html=sample.content()
+        # One PDF text run spans the last asset amount and the liability label.
+        joined_html=original_html.replace('<td>1,000.00</td><td>流动负债合计</td>',
+            '<td style="text-align:left;white-space:nowrap">1,000.00流动负债合计</td><td></td>')
+        assert joined_html!=original_html
+        sample.set_content(joined_html)
+        joined=Path(tmp)/'joined.pdf'
+        sample.pdf(path=joined,format='A4')
+        with ZipFile(convert(joined,'joined')) as wb:
+            strings=[''.join(si.itertext()) for si in ET.fromstring(wb.read('xl/sharedStrings.xml'))]
+            sheet=ET.fromstring(wb.read('xl/worksheets/sheet1.xml'))
+            row=sheet.find('.//{*}row[@r="7"]')
+            def printed(c):
+                value=c.findtext('{*}v')
+                return strings[int(value)] if c.get('t')=='s' else float(value)
+            assert [printed(c) for c in row]==['流动资产合计',1234.56,1000,'流动负债合计',0,0]
+            assert '未匹配到报表项目' not in wb.read('xl/sharedStrings.xml').decode()
+
         sample.set_content(original_html.replace('期末现金及现金等价物余额</td><td>1,234.56','期末现金及现金等价物余额</td><td>1,235.56'))
         wrong=Path(tmp)/'wrong.pdf'
         sample.pdf(path=wrong,format='A4')

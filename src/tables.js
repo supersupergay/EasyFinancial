@@ -114,13 +114,73 @@ function wrappedItem(rows, start, items) {
   }
 }
 
+const liabilityNames = [small, general].flatMap((s) => s.names.b.slice(s.liabilities, s.total + 1).map(clean))
+const liabilityLabels = new Set(liabilityNames.map(label))
+function liabilityText(text) {
+  const name = clean(text)
+  return (
+    name.length >= 2 &&
+    (liabilityLabels.has(label(name)) || liabilityNames.some((item) => item.startsWith(name)))
+  )
+}
+
+// PDF.js can return the last asset balance and the adjacent liability name
+// as one text run. Split only at the gutter and leave the raw PDF intact.
+function balanceSides(lines, heads) {
+  const last = center(heads.at(-1))
+  const halfWidth = (last - center(heads.at(-2))) / 2
+  const split = last + halfWidth
+  const sides = [[], []]
+  for (const { y, parts } of lines) {
+    const left = [],
+      right = []
+    for (const p of parts) {
+      if (p.x < split && p.x + p.w >= last - halfWidth) {
+        const at = p.t.search(/[\u3400-\u9fff\u2e80-\u2fdf]/)
+        if (at > 0 && liabilityText(p.t.slice(at))) {
+          const prefix = p.t.slice(0, at).trim()
+          const values = prefix.split(/\s+/)
+          const w = (p.w * at) / p.t.length
+          // The run can also contain both balances. Require a visible
+          // separator and a start in the preceding column. Do not guess
+          // where to split adjacent digits or a spaced thousands group.
+          if (
+            p.x < last - halfWidth &&
+            values.length === 2 &&
+            values.every(numeric) &&
+            !/^[+-]?\d{1,3}\s+\d{3}(?:\.\d+)?$/.test(prefix)
+          ) {
+            values.forEach((t, i) => left.push({ ...p, t, x: center(heads.at(i - 2)), w: 0 }))
+          } else if (numeric(prefix)) {
+            left.push({ ...p, t: prefix, w })
+          } else {
+            left.push(p)
+            continue
+          }
+          right.push({ ...p, t: p.t.slice(at).trim(), x: p.x + w, w: p.w - w })
+          continue
+        }
+        // A slightly off-centre heading can also put the start of a
+        // separate right-hand name just inside the calculated left half.
+        if (p.x >= last && liabilityText(p.t)) {
+          right.push(p)
+          continue
+        }
+      }
+      if (p.x >= split) right.push(p)
+      else left.push(p)
+    }
+    if (left.length) sides[0].push({ y, parts: left })
+    if (right.length) sides[1].push({ y, parts: right })
+  }
+  return sides
+}
+
 // Find amount columns from their printed headers, not from the number of non-empty cells.
-// Read the two halves of a balance sheet separately so a wrapped name cannot shift amounts.
-function pdfSection(lines, heads, left, right, preserve, items) {
+function pdfSection(lines, heads, preserve, items) {
   const cols = heads.map(center)
   const rows = []
-  for (const { y, parts } of lines) {
-    const group = parts.filter((p) => p.x >= left && p.x < right)
+  for (const { y, parts: group } of lines) {
     if (!group.length) continue
     const row = Array(cols.length + 1).fill('')
     for (const p of group) {
@@ -204,6 +264,10 @@ const columnWords = [...columnNames.keys()]
 // on different baselines, with no space between adjacent columns.
 const headerTokens = [
   ...columnWords,
+  '上年年末余',
+  '上年末余',
+  '期末余',
+  '年初余',
   '上年年末',
   '上年末',
   '年初',
@@ -532,22 +596,13 @@ export function pdfTables(pages, options = {}) {
         previous = { sheet, header, title }
         sheets.push(sheet)
       }
-      const split = bs
-        ? center(heads[count - 1]) + (center(heads[count - 1]) - center(heads[count - 2])) / 2
-        : Infinity
       const data = header ? lines.slice(header.end + 1) : lines.slice(firstRow)
       const items = statementItems[['b', 'p', 'c'][previous.title]]
+      const sections = bs ? balanceSides(data, heads.slice(0, count)) : [data]
       const sides = []
-      for (const side of bs ? [0, 1] : [0]) {
+      for (const [side, lines] of sections.entries()) {
         const group = heads.slice(side * count, (side + 1) * count)
-        const section = pdfSection(
-          data,
-          group,
-          side ? split : 0,
-          side ? Infinity : split,
-          !!options.layout,
-          items,
-        )
+        const section = pdfSection(lines, group, !!options.layout, items)
         sides.push(section)
         if (!options.layout)
           for (const { row } of section)
