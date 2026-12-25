@@ -157,10 +157,10 @@ function leave(fn) {
 }
 function go(n) {
   resetFilters(true)
-  if (n >= 3 && n <= 5 && mode === 'quarter' && !quarterAvailable(book.start, book.period)) {
+  if (n >= 3 && n <= 5 && mode === 'quarter' && !quarterAvailable(book.start, result.m)) {
     mode = 'month'
     anchor = book.period
-    toast('账套未覆盖完整季度，已显示季末月报')
+    toast('账套未覆盖完整季度，已显示所选月份的月报')
   }
   tab = n
   document.body.classList.remove('menu')
@@ -218,7 +218,7 @@ function shell() {
     <main>${saved ? '' : notice(conflict ? '另一个窗口已修改账套。当前页面已暂停自动保存，请备份后重新打开。' : '本地存储不可用或空间不足。请在关闭前下载备份，避免丢失。', true)}<div id="content"></div></main></div>`
 }
 function periodTitle() {
-  const ref = tab < 2 ? anchor || book.period : book.period
+  const ref = result.m
   return mode === 'year'
     ? ref.slice(0, 4) + '年'
     : mode === 'quarter'
@@ -313,18 +313,18 @@ function changePeriod(year = +book.period.slice(0, 4)) {
   modal(
     '选择会计期间',
     `<div class="year row">${btn('year:' + (year - 1), '', 'ChevronLeft', 'plain', '上一年')}<b>${year} 年</b>${btn('year:' + (year + 1), '', 'ChevronRight', 'plain', '下一年')}</div>
-  <button type="button" class="btn fullYear ${mode === 'year' && book.period === year + '-12' ? 'primary' : 'light'}" data-act="annual:${year}" ${year + '-12' < book.start ? 'disabled' : ''}>${year} 年全年</button>
+  <button type="button" class="btn fullYear ${mode === 'year' && result.m === year + '-12' ? 'primary' : 'light'}" data-act="annual:${year}" ${year + '-12' < book.start ? 'disabled' : ''}>${year} 年全年</button>
   <p class="hint">${tab < 2 ? '按自然季度或全年查看启用后的记录。' : '季报按自然季度汇总，需从季初或更早月份启用。'}</p><div class="quarters">${[
     1, 2, 3, 4,
   ]
     .map((q) => {
       const m = year + '-' + pad(q * 3)
-      return `<button type="button" class="btn ${mode === 'quarter' && book.period === m ? 'primary' : 'light'}" data-act="quarter:${m}" ${(tab < 2 ? m >= book.start : quarterAvailable(book.start, m)) ? '' : 'disabled'}>第${q}季度</button>`
+      return `<button type="button" class="btn ${mode === 'quarter' && result.m === m ? 'primary' : 'light'}" data-act="quarter:${m}" ${(tab < 2 ? m >= book.start : quarterAvailable(book.start, m)) ? '' : 'disabled'}>第${q}季度</button>`
     })
     .join('')}</div>
   <div class="months">${Array.from({ length: 12 }, (_, i) => {
     const m = year + '-' + pad(i + 1)
-    return `<button type="button" data-act="month:${m}" class="btn ${mode === 'month' && m === book.period ? 'primary' : 'plain'}" ${m < book.start ? 'disabled' : ''}>${i + 1} 月</button>`
+    return `<button type="button" data-act="month:${m}" class="btn ${mode === 'month' && m === result.m ? 'primary' : 'plain'}" ${m < book.start ? 'disabled' : ''}>${i + 1} 月</button>`
   }).join(
     '',
   )}</div><div class="row"><span class="muted">启用于 ${monthLabel(book.start)}</span>${btn('month:' + thisMonth, '回到本月', '', 'link')}</div>`,
@@ -589,12 +589,12 @@ function readDraft() {
 }
 function periodOptions(long = false) {
   return (
-    option('month', (long ? monthLabel(book.period) + ' · ' : '') + '月报', mode) +
-    (quarterAvailable(book.start, book.period)
-      ? option('quarter', (long ? quarterLabel(book.period) + ' · ' : '') + '季报', mode)
+    option('month', (long ? monthLabel(result.m) + ' · ' : '') + '月报', mode) +
+    (quarterAvailable(book.start, result.m)
+      ? option('quarter', (long ? quarterLabel(result.m) + ' · ' : '') + '季报', mode)
       : '') +
-    (book.period.endsWith('-12')
-      ? option('year', (long ? book.period.slice(0, 4) + '年 · ' : '') + '年报', mode)
+    (result.m.endsWith('-12')
+      ? option('year', (long ? result.m.slice(0, 4) + '年 · ' : '') + '年报', mode)
       : '')
   )
 }
@@ -607,7 +607,7 @@ function checkIssues(kind = mode) {
   if (result.b[9] < 0) issues.push('期末存货为负，请核对入库和成本结转')
   if (kind === 'year' && result.lc[standard.end] !== standard.cash(result.y))
     issues.push(
-      book.period.slice(0, 4) === book.start.slice(0, 4) &&
+      result.m.slice(0, 4) === book.start.slice(0, 4) &&
         (!hasColumn(book.open, 'lc') || !hasColumn(book.open, book.start.endsWith('-01') ? 'b' : 'y'))
         ? '缺少导入 · 请补齐上年现金流量表和上年末余额或手工填写'
         : '数据不符 · 上年现金流量表的期末余额与本年期初现金不符，请核对上年数据',
@@ -646,7 +646,7 @@ function exportDialog() {
       check(!issues.length, issues.join('；'))
       if (tab >= 3 && tab <= 5) {
         mode = kind
-        anchor = book.period
+        anchor = result.m
         render()
       }
       const n = +scope.value
@@ -658,10 +658,10 @@ function exportDialog() {
         book.name +
           '_' +
           (kind === 'year'
-            ? book.period.slice(0, 4) + '年'
+            ? result.m.slice(0, 4) + '年'
             : kind === 'quarter'
-              ? quarterLabel(book.period)
-              : book.period) +
+              ? quarterLabel(result.m)
+              : result.m) +
           '_' +
           (n ? titles[n - 1] : '财务报表'),
       )
@@ -826,7 +826,7 @@ function importDialog(kind) {
 }
 function render() {
   standard = schema(book)
-  const target = tab < 2 ? periodEnd(anchor || book.period, mode) : book.period
+  const target = periodEnd(anchor || book.period, mode)
   result = calculate(book, target)
   view = tab < 2 ? activity(result, mode) : null
   root.innerHTML = shell()
@@ -939,7 +939,7 @@ function act(action) {
     case 'rows':
       return exportRows(
         view.rows,
-        book.name + '_' + (mode === 'month' ? book.period : periodTitle()) + '_账目流水',
+        book.name + '_' + (mode === 'month' ? result.m : periodTitle()) + '_账目流水',
         standard,
       )
     case 'past':
@@ -1043,7 +1043,7 @@ root.addEventListener('change', (e) => {
     render()
   }
   if (id === 'reportMode') {
-    anchor = book.period
+    anchor = result.m
     mode = value
     render()
   }
@@ -1059,7 +1059,7 @@ window.addEventListener('beforeprint', () => {
       $('#print').textContent = checkIssues().join('，')
       return
     }
-    if (mode === 'quarter' && !quarterAvailable(book.start, book.period)) {
+    if (mode === 'quarter' && !quarterAvailable(book.start, result.m)) {
       $('#print').textContent = '季报需覆盖完整季度，请选择月报。'
       return
     }

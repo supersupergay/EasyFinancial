@@ -757,3 +757,51 @@ test('小企业导入往期报表时允许省略零值明细行，保留关键�
   assert.equal(parsed.open.c[21], 8000)
   assert.equal(s.full('c', parsed.open.c)[22], 10000)
 })
+
+for (const id of ['general', 'small']) {
+  test(id + ' 累计季报改为单季前须补齐前季，重导成功后按新金额汇总', () => {
+    const source = example(id)
+    const book = createBook('示例甲', '2025-07', id)
+    const s = schema(book)
+    const load = (q, rows) =>
+      parseStatements(rows, book.start, book.open, { period: 'quarter' + q }, s).open
+    book.open = load(2, sheets(source))
+    const old = structuredClone(book.open)
+    assert.equal(calculate(book).p[s.profit], 49500)
+    source.entries[4].amount += 10000
+    const replacement = singleQuarter(source, '06')
+    assert.throws(() => load(2, replacement), /缺少导入.*本年累计/)
+    assert.deepEqual(book.open, old)
+    book.open = load(1, singleQuarter(source, '03'))
+    book.open = load(2, replacement)
+    validateBook(book)
+    assert.equal(calculate(book).p[s.profit], 59500)
+    assert.deepEqual(missingReports(book.start, book.open), [])
+  })
+}
+
+test('上年同期分次导入拒绝混合企业，备份还原后仍核对编制单位', () => {
+  const book = createBook('示例甲', '2026-01', 'general')
+  const load = (q, name) =>
+    parseStatements(
+      singleQuarter({ ...example(), name }, String(q * 3).padStart(2, '0')),
+      book.start, book.open, { period: 'compare' + q }, general,
+    ).open
+  book.open = JSON.parse(JSON.stringify(load(1, '示例甲')))
+  validateBook(book)
+  const old = structuredClone(book.open)
+  assert.throws(() => load(2, '示例乙'), /编制单位不一致/)
+  assert.throws(() => load(1, '示例乙'), /编制单位不一致/)
+  assert.deepEqual(book.open, old)
+  for (const q of [2, 3, 4]) book.open = load(q, '示例甲')
+  validateBook(book)
+  assert.equal(calculate(book).lp[general.profit], 54500)
+})
+
+test('重导上年四季报不可在缺少前三季时沿用旧全年数', () => {
+  const source = { ...example(), period: '2025-12' }
+  const load = (data, open) =>
+    parseStatements(data, '2026-01', open, { period: 'compare4' }, general).open
+  const old = load(sheets(source), opening())
+  assert.throws(() => load(singleQuarter(source, '12'), old), /缺少导入.*本年累计/)
+})
