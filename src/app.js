@@ -218,11 +218,12 @@ function shell() {
     <main>${saved ? '' : notice(conflict ? '另一个窗口已修改账套。当前页面已暂停自动保存，请备份后重新打开。' : '本地存储不可用或空间不足。请在关闭前下载备份，避免丢失。', true)}<div id="content"></div></main></div>`
 }
 function periodTitle() {
+  const ref = tab < 2 ? anchor || book.period : book.period
   return mode === 'year'
-    ? book.period.slice(0, 4) + '年'
+    ? ref.slice(0, 4) + '年'
     : mode === 'quarter'
-      ? quarterLabel(book.period)
-      : monthLabel(book.period)
+      ? quarterLabel(ref)
+      : monthLabel(ref)
 }
 function heading(actions = '') {
   const picker =
@@ -264,7 +265,16 @@ const addBtn = () => btn('add', '新增流水', 'Plus', 'primary')
 function dashboard() {
   return (
     heading(btn('export', '导出报表', 'Download') + addBtn()) +
-    (result.issues.length ? notice(esc(result.issues[0]) + '，请检查期初数据和账目流水。', true) : '') +
+    (result.issues.length
+      ? notice(
+          esc(result.issues[0]) +
+            (result.issues.length > 1
+              ? `（另有 ${result.issues.length - 1} 项问题，请在财务报表页查看全部）`
+              : '') +
+            '，请检查期初数据和账目流水。',
+          true,
+        )
+      : '') +
     partialNotice() +
     cards(view) +
     charts(view, range) +
@@ -398,7 +408,7 @@ function editEntry(i) {
       query = ''
       filter = ''
       anchor = row.date.slice(0, 7)
-      update({ ...book, period: periodEnd(anchor, mode), entries }, '流水已保存，报表已更新')
+      update({ ...book, period: anchor, entries }, '流水已保存，报表已更新')
     },
   )
   const form = $('#modalForm').elements
@@ -455,10 +465,15 @@ function editBook(i) {
       const name = form.elements.name.value.trim()
       if (b) {
         check(name, '企业名称不能为空')
-        b.name = name
+        check(name.length <= 50, '请填写企业名称（最多 50 字）')
+        const next = { ...b, name }
+        validateBook(next)
+        state.books[i] = next
+        if (b.id === book.id) book = next
         save()
         dialog.close()
         render()
+        toast(localOK && !conflict ? '企业名称已更新' : '仅保存在当前页面，请立即备份')
       } else {
         const next = createBook(name, form.elements.start.value, form.elements.standard.value)
         validateBook(next)
@@ -627,13 +642,13 @@ function exportDialog() {
     async (form) => {
       const { scope, format, period } = form.elements
       const kind = period.value
+      const issues = checkIssues(kind)
+      check(!issues.length, issues.join('；'))
       if (tab >= 3 && tab <= 5) {
         mode = kind
         anchor = book.period
         render()
       }
-      const issues = checkIssues(kind)
-      check(!issues.length, issues.join('；'))
       const n = +scope.value
       const forms = reports(result, kind).filter((_, i) => !n || i === n - 1)
       if (format.value !== 'excel') return print(forms, format.value === 'pdf', kind)
@@ -784,7 +799,7 @@ function importDialog(kind) {
               {
                 ...book,
                 entries: book.entries.concat(add),
-                period: periodEnd(anchor, mode),
+                period: anchor,
               },
               '成功导入 ' + add.length + ' 笔流水',
             )
@@ -811,7 +826,8 @@ function importDialog(kind) {
 }
 function render() {
   standard = schema(book)
-  result = calculate(book)
+  const target = tab < 2 ? periodEnd(anchor || book.period, mode) : book.period
+  result = calculate(book, target)
   view = tab < 2 ? activity(result, mode) : null
   root.innerHTML = shell()
   $('#content').innerHTML = [
@@ -881,7 +897,10 @@ function act(action) {
       if (i >= 1900 && i <= 2199) changePeriod(i)
       break
     case 'span':
-      period(anchor || book.period, k)
+      page = 1
+      anchor = anchor || book.period
+      mode = k
+      render()
       break
     case 'annual':
       period(k + '-12', 'year')
@@ -957,6 +976,7 @@ function act(action) {
       const { missingCash, mismatches, missing, annual } = importStatus(next.open)
       check(!mismatches.length, '数据不符 · ' + mismatches.join('；'))
       check(!missingCash, '缺少导入 · 请先补齐' + missing.join('、') + '或手工填写')
+      dirty = false
       update(
         next,
         annual.length
@@ -965,8 +985,6 @@ function act(action) {
             ? '已保存现有数据，请继续补齐往期报表'
             : '期初已保存，报表已更新',
       )
-      dirty = false
-      render()
       break
     }
     case 'export':
