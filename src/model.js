@@ -442,7 +442,15 @@ export function calculate(book, until = book.period) {
   }
   balance(b, '期末')
   if (!missingCash && c[end] !== s.cash(b)) issues.push('期末现金余额与资产负债表的现金口径不符')
-  return { ...history.at(-1), history, issues, openingCheck, standard: s.id, comparisons: open.comparisons }
+  return {
+    ...history.at(-1),
+    history,
+    issues,
+    openingCheck,
+    standard: s.id,
+    comparisons: open.comparisons,
+    quarters: open.quarters,
+  }
 }
 export const quarterNumber = (m) => Math.ceil(Number(m.slice(-2)) / 3)
 export const quarterEnd = (m) => m.slice(0, 5) + pad(quarterNumber(m) * 3)
@@ -467,11 +475,12 @@ export function periodData(r, mode) {
   const count = quarterly ? 3 : 1
   const flows = periodFlows(r.history.slice(-count), s)
   const prior = r.history.slice(0, -12).slice(-count)
+  const qid = shift(r.m, -12).slice(0, 4) + '-Q' + quarterNumber(r.m)
   const comparative =
     prior.length === count
       ? periodFlows(prior, s)
       : quarterly
-        ? r.comparisons?.[shift(r.m, -12).slice(0, 4) + '-Q' + quarterNumber(r.m)]
+        ? r.comparisons?.[qid] || r.quarters?.[qid]
         : null
   return { flows, comparative }
 }

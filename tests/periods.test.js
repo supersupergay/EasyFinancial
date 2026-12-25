@@ -5,6 +5,7 @@ import { entry, calculate, schema, validateBook } from '../src/model.js'
 import { activity, periodEnd } from '../src/periods.js'
 import { pastReports } from '../src/history.js'
 import { parseStatements } from '../src/tables.js'
+import { cards, charts } from '../src/views.js'
 
 for (const standard of ['general', 'small']) {
   test(standard + ' 概览按自然季度和年度统计，正确处理正负流水、非现金及跨年比较', () => {
@@ -56,3 +57,18 @@ for (const standard of ['general', 'small']) {
     }
   })
 }
+test('支出构成区分收入红字冲销，支出卡片上涨标红下降标绿', () => {
+  const b = createBook('示例丁', '2026-01', 'small')
+  const s = schema(b)
+  b.entries = [
+    entry('办公费用', '2026-01-10', '', 500, s),
+    entry('办公费用', '2026-02-10', '', 800, s),
+    entry('销售收款', '2026-02-15', '客户退款', -200, s),
+  ]
+  const v = activity(calculate(b, '2026-02'), 'month')
+  const chartHtml = charts(v, 6)
+  assert.match(chartHtml, /销售收款（冲销）/)
+  assert.doesNotMatch(chartHtml, /冲销支出/)
+  const cardHtml = cards(v)
+  assert.match(cardHtml, /本月支出[\s\S]*?<b class="down">/)
+})

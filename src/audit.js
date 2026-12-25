@@ -151,6 +151,12 @@ function verify(report, column) {
   }
 }
 
+function colName(n) {
+  let s = ''
+  for (let i = n; i >= 0; i = Math.floor(i / 26) - 1) s = String.fromCharCode(65 + (i % 26)) + s
+  return s
+}
+
 function inspect([meta, headers, ...rows], pages, sheetName, firstRow = 4, offset = 0) {
   const kind = ['b', 'p', 'c'][titleOf(meta.join(''))]
   const standard = identify(meta, rows, kind)
@@ -196,7 +202,7 @@ function inspect([meta, headers, ...rows], pages, sheetName, firstRow = 4, offse
           raw,
           header: column.title,
           page: pages[r],
-          address: String.fromCharCode(65 + j + offset) + (r + firstRow),
+          address: colName(j + offset) + (r + firstRow),
         }
         if (standard === general && kind === 'p' && perShare(name)) {
           cell.perShare = true

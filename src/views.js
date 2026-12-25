@@ -169,11 +169,13 @@ export function cards(r) {
         const v = get(r),
           prev = r.previous ? get(r.previous) : 0
         const pct = prev ? ((v - prev) / Math.abs(prev)) * 100 : null
+        const good = i === 1 ? pct < 0 : pct > 0
+        const bad = i === 1 ? pct > 0 : pct < 0
         const data = (r.mode === 'month' ? r.history.slice(-10) : r.history).map(get)
         const mini = data.length > 1 ? series(i, color, points(data, 2, 3, 92, 30), 43, true) : ''
         return `<article class="panel stat" style="--accent:${color}" title="${tip.replace('本月', span)}"><div class="stat-label"><span class="symbol">${icon(ico, 19)}</span>${label.replace('本月', span)}</div>
     <strong class="${Math.abs(v) >= 1e9 ? 'long' : ''}"><span>¥</span>${money(v)}</strong>
-    <div class="comparison">较${comparison} <b class="${pct > 0 ? 'up' : pct < 0 ? 'down' : ''}">${pct === null ? '—' : (pct ? icon(pct > 0 ? 'ArrowUp' : 'ArrowDown', 13) : '') + Math.abs(pct).toFixed(1) + '%'}</b></div>
+    <div class="comparison">较${comparison} <b class="${good ? 'up' : bad ? 'down' : ''}">${pct === null ? '—' : (pct ? icon(pct > 0 ? 'ArrowUp' : 'ArrowDown', 13) : '') + Math.abs(pct).toFixed(1) + '%'}</b></div>
     <svg class="spark" viewBox="0 0 96 44" preserveAspectRatio="none">${mini}</svg></article>`
       })
       .join('') +
@@ -220,7 +222,14 @@ function donut(r) {
   for (const e of r.rows) {
     const cost = -direction(e) * e.amount
     if (cost <= 0) continue
-    const label = e.amount < 0 ? '冲销支出' : e.type === '自定义分录' ? accounts[e.d] : e.type
+    const label =
+      e.amount < 0 && direction(e) > 0
+        ? e.type === '自定义分录'
+          ? '收入冲销'
+          : e.type + '（冲销）'
+        : e.type === '自定义分录'
+          ? accounts[e.d]
+          : e.type
     group[label] = (group[label] || 0) + cost
   }
   const list = Object.entries(group).sort((a, b) => b[1] - a[1])

@@ -762,7 +762,11 @@ function readColumn(sheet, h, kind, col, s, context, adjustments, recalculate = 
   check(populated, '所选金额列为空，无法确定金额，请核对原表')
   const required =
     s === small
-      ? source.map((_, i) => i).slice(1)
+      ? kind === 'b'
+        ? [1, 15, 29, 30, 41, 47, 51, 52, 53]
+        : kind === 'p'
+          ? [1, 21, 30, 32]
+          : [7, 13, 19, 20, 21, 22]
       : kind === 'b'
         ? [1, 14, 33, 34, 48, 60, 70, 71, 72]
         : kind === 'p'

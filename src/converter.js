@@ -169,12 +169,12 @@ async function batchConvert(jobs, form, dialog) {
   form.querySelector('[type=submit]').textContent = pending
     ? '继续转换并下载 ZIP'
     : results.length
-      ? '下载 ZIP'
+      ? failed
+        ? '重试失败项并下载 ZIP'
+        : '下载 ZIP'
       : '重新转换'
-  if (!results.length) {
-    if (!pending) jobs.forEach((job) => (job.failed = false))
-    return
-  }
+  if (failed && !pending) jobs.forEach((job) => (job.failed = false))
+  if (!results.length) return
   const save = await packageReports(results)
   if (active()) {
     save()
