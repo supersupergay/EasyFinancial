@@ -1,4 +1,5 @@
 """Disconnect the browser and serve the built file from memory, without a web server."""
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import os, json
@@ -590,6 +591,31 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         click('span:year')
         assert '仅统计启用后' in page.inner_text('main')
         assert page.evaluate('document.documentElement.scrollWidth')<=390
+        page.set_viewport_size({'width':1440,'height':900})
+        create('模拟期间','2025-01','general')
+        click('nav:0')
+        click('period')
+        click('month:2025-05')
+        for kind, start, end, label in [
+            ('year', date(2025,1,1), date(2025,12,31), '2025年'),
+            ('quarter', date(2025,4,1), date(2025,6,30), '2025年第2季度'),
+            ('month', date(2025,5,1), date(2025,5,31), '2025-05'),
+        ]:
+            click('span:'+kind)
+            click('export')
+            assert page.input_value('select[name=period]')==kind
+            with page.expect_download() as dl:
+                save()
+            assert dl.value.suggested_filename==f'模拟期间_{label}_财务报表.xlsx',dl.value.suggested_filename
+            with ZipFile(dl.value.path()) as wb:
+                sheet=ET.fromstring(wb.read('xl/worksheets/sheet1.xml'))
+                for ref,expected in [('D4',start),('H4',end)]:
+                    serial=sheet.find(f'.//{{*}}c[@r="{ref}"]/{{*}}v').text
+                    assert int(serial)==(expected-date(1899,12,30)).days,(kind,ref,serial)
+            click('nav:4')
+            assert page.input_value('#reportMode')==kind and page.is_visible('.paper')
+            click('nav:0')
+        assert active()['period']=='2025-05'
         assert not errors,errors
         assert not [u for u in requests if not u.startswith('blob:') and u!=url],requests
         print('通过：按年季月查看概览及流水、往期报表只读查看、分次导入缺表和实际差异分别提示、单一期间选择、年报与四季报分开取数、上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、季末余额与同期比较、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')

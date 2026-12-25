@@ -307,6 +307,10 @@ export function validateBook(book) {
   for (const [period, data] of Object.entries(open.comparisons || {})) {
     check(/^\d{4}-Q[1-4]$/.test(period), '比较期间无效')
     for (const [k, values] of Object.entries(data)) {
+      if (k === 'company') {
+        check(typeof values === 'string', '季报单位无效')
+        continue
+      }
       check(['p', 'c', 'yp', 'yc'].includes(k), '比较数据格式无效')
       validateReport(k.slice(-1), values, '比较')
     }

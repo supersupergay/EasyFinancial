@@ -899,7 +899,19 @@ function rollForward(quarters, year, through, standard) {
   return totals
 }
 
-function saveQuarter(result, start, q, incoming, company, standard, accept) {
+// Reject the replacement atomically if it would invalidate a previously
+// computable opening. First-time imports may still arrive out of order.
+function checkReplacement(before, totals) {
+  for (const kind of ['p', 'c']) {
+    check(
+      !before[kind] || totals[kind],
+      '缺少导入 · 重导后无法计算' + (kind === 'p' ? '利润表' : '现金流量表') +
+        '本年累计金额。请先补齐之前的季报，或导入含本年累计金额的报表。原数据未更改。',
+    )
+  }
+}
+
+function saveQuarter(result, start, q, incoming, standard, accept) {
   const year = start.slice(0, 4),
     id = year + '-Q' + q
   const quarters = (result.quarters ??= {})
@@ -916,16 +928,10 @@ function saveQuarter(result, start, q, incoming, company, standard, accept) {
       delete next['y' + kind]
     }
   }
-  if (company) {
-    check(
-      Object.values(quarters).every((row) => !row.company || row.company === company),
-      '与已导入季报的编制单位不一致，请核对文件。',
-    )
-    next.company = company
-  }
   quarters[id] = Object.assign(next, incoming)
   const totals = rollForward(quarters, year, through, standard)
   if (Number(start.slice(-2)) !== through * 3 + 1 || !quarters[last]) return
+  checkReplacement(before, totals)
   const closing = quarters[last]
   // Defer the closing balance together with incomplete cash flows. This
   // allows out-of-order imports to be saved without creating a false opening.
@@ -1203,10 +1209,23 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     }
     accept(key, kind, total)
   }
+  check(companies.size <= 1, '报表的编制单位不一致')
+  const [company] = companies
+  if ((compare || quarter) && company) {
+    const history = compare ? (result.comparisons ??= {}) : (result.quarters ??= {})
+    check(
+      Object.values(history).every((row) => !row.company || row.company === company),
+      '与已导入季报的编制单位不一致，请核对文件。',
+    )
+    const id = target.slice(0, 4) + '-Q' + (compare || quarter)
+    history[id] ??= {}
+    history[id].company = company
+  }
   if (compare && result.comparisons) {
     // Assemble last year's figures from individual comparison uploads too.
     const totals = rollForward(result.comparisons, oldYear, 4, standard)
     if (jan) {
+      checkReplacement(rollForward(open.comparisons || {}, oldYear, 4, standard), totals)
       for (const k of ['p', 'c']) {
         if (!totals[k] || (!found.has(k) && !found.has('y' + k))) continue
         // A later reported cumulative already includes the quarter being imported.
@@ -1218,11 +1237,10 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     }
   }
   if (quarter && Object.keys(incoming).length) {
-    saveQuarter(result, start, quarter, incoming, [...companies][0], standard, accept)
+    saveQuarter(result, start, quarter, incoming, standard, accept)
     found.add('history')
   }
   check(found.size, '未找到对应报表，请核对文件类型、报表名称及期间')
-  check(companies.size <= 1, '报表的编制单位不一致')
   if (source.period && Object.keys(archive).length) {
     result.filings ??= {}
     const prior = { ...result.filings[source.period] }
@@ -1232,7 +1250,7 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
   return {
     open: result,
     found: [...new Set([...found].map((key) => (comparisonKey(key) ? 'compare' : key)))],
-    company: [...companies][0],
+    company,
     target,
     review,
     differences,
