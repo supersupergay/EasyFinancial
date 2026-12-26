@@ -763,8 +763,7 @@ for (const id of ['general', 'small']) {
     const source = example(id)
     const book = createBook('示例甲', '2025-07', id)
     const s = schema(book)
-    const load = (q, rows) =>
-      parseStatements(rows, book.start, book.open, { period: 'quarter' + q }, s).open
+    const load = (q, rows) => parseStatements(rows, book.start, book.open, { period: 'quarter' + q }, s).open
     book.open = load(2, sheets(source))
     const old = structuredClone(book.open)
     assert.equal(calculate(book).p[s.profit], 49500)
@@ -785,7 +784,10 @@ test('上年同期分次导入拒绝混合企业，备份还原后仍核对编�
   const load = (q, name) =>
     parseStatements(
       singleQuarter({ ...example(), name }, String(q * 3).padStart(2, '0')),
-      book.start, book.open, { period: 'compare' + q }, general,
+      book.start,
+      book.open,
+      { period: 'compare' + q },
+      general,
     ).open
   book.open = JSON.parse(JSON.stringify(load(1, '示例甲')))
   validateBook(book)
@@ -800,8 +802,92 @@ test('上年同期分次导入拒绝混合企业，备份还原后仍核对编�
 
 test('重导上年四季报不可在缺少前三季时沿用旧全年数', () => {
   const source = { ...example(), period: '2025-12' }
-  const load = (data, open) =>
-    parseStatements(data, '2026-01', open, { period: 'compare4' }, general).open
+  const load = (data, open) => parseStatements(data, '2026-01', open, { period: 'compare4' }, general).open
   const old = load(sheets(source), opening())
   assert.throws(() => load(singleQuarter(source, '12'), old), /缺少导入.*本年累计/)
+})
+
+test('未汇总的单季不能按零导出，补齐后放行，新设企业不受影响', async () => {
+  const { requiredGaps } = await import('../src/integrity.js')
+  const b = createBook('示例甲', '2025-07', 'general')
+  const load = (q) =>
+    parseStatements(
+      singleQuarter(example(), q === 1 ? '03' : '06'),
+      b.start,
+      b.open,
+      { period: 'quarter' + q },
+      general,
+    ).open
+  assert.deepEqual(requiredGaps(b, '2025-12', 'year'), [])
+  b.open = load(2)
+  for (const mode of ['month', 'quarter', 'year'])
+    assert.match(requiredGaps(b, '2025-12', mode).join(''), /一季报/)
+  b.open = load(1)
+  assert.deepEqual(requiredGaps(b, '2025-12', 'year'), [])
+  assert.equal(calculate(b).p[24], 49500)
+})
+test('同期重导仅含累计列清除旧单季，避免误用旧比较数', () => {
+  const source = example(),
+    book = createBook('示例甲', '2026-01', 'general')
+  const load = (ss) => parseStatements(ss, book.start, book.open, { period: 'compare2' }, general).open
+  book.open = load(sheets(source))
+  source.entries[4].amount += 10000
+  const replacement = sheets(source)
+  for (const t of replacement.slice(1)) for (const row of t.slice(2)) row.splice(1, 2)
+  book.open = load(replacement)
+  const row = reports(calculate(book, '2026-06'), 'quarter')[1].rows[23]
+  assert.equal(row[2], '')
+  assert.equal(row[4], 59500)
+})
+test('年报分次核对税号、名称与曾用名', () => {
+  const source = { ...example(), period: '2025-12' }
+  const data = sheets(source, 'year')
+  const load = (sheet, open = opening(), aliases = []) =>
+    parseStatements([sheet], '2026-01', open, { period: 'year', company: '示例甲', aliases }, general).open
+  data[0][1].push('纳税人识别号：TEST00000000000001')
+  const old = load(data[0])
+  data[1][1][0] = '编制单位：示例乙'
+  assert.throws(() => load(data[1], old), /编制单位/)
+  assert.equal(load(data[1], old, ['示例乙']).lp[1], 56500)
+  data[1][1].push('纳税人识别号：TEST00000000000002')
+  assert.throws(() => load(data[1], old, ['示例乙']), /识别号/)
+})
+test('拒绝日期不完整、跨年或缺月的单季文件', () => {
+  for (const span of ['2025-04-16至2025-06-15', '2024-04-01至2025-06-30', '2025-05-01至2025-06-30']) {
+    const file = singleQuarter(example(), '06')
+    for (const t of file) t[1][1] = '税款所属期起止：' + span
+    assert.throws(
+      () => parseStatements(file, '2025-07', opening(), { period: 'quarter2' }, general),
+      /所属期/,
+    )
+  }
+})
+test('债券中的优先股行被省略时，仍归入正确的其他权益工具明细', () => {
+  const source = example(),
+    bs = sheets(source)[0]
+  bs.find((row) => row[3]?.includes('其他权益工具'))[4] = 100
+  bs.find((row) => row[3]?.includes('实收资本'))[4] -= 100
+  const prefs = bs.filter((row) => row[3]?.includes('优先股'))
+  prefs[0].splice(3, 3, '', '', '')
+  prefs[1][4] = 100
+  const b = parseStatements([bs], '2025-07', opening(), { period: 'quarter2' }, general).open.b
+  assert.equal(b[51], 0)
+  assert.equal(b[63], 10000)
+})
+
+test('上年同期比较栏与独立季报不符时提示复核，保留各自原值', async () => {
+  const { reconcile } = await import('../src/integrity.js')
+  const prior = example()
+  const b = createBook('示例甲', '2026-07', 'general')
+  const current = { ...prior, period: '2026-06' }
+  const file = sheets(current)
+  // These are the comparative figures printed in the 2026 filing.
+  assert.equal(file[1][3][2], 315)
+  b.open = parseStatements(file, b.start, b.open, { period: 'quarter2' }, general).open
+  prior.entries[4].amount += 10000
+  b.open = parseStatements(sheets(prior), b.start, b.open, { period: 'compare2' }, general).open
+  validateBook(b)
+  assert.match(reconcile(b).join(''), /同期比较栏与上年季报/)
+  assert.equal(b.open.references['2026-Q2'].p[1], 31500)
+  assert.equal(b.open.comparisons['2025-Q2'].p[1], 41500)
 })

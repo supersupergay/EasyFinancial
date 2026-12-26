@@ -258,7 +258,7 @@ export function ledger(rows, all = false, accountNames = accounts) {
   return `<div class="scroll"><table class="table"><thead><tr><th>日期</th><th>摘要</th><th>业务类别</th><th>借方科目</th><th>贷方科目</th><th class="num">金额（元）</th>${all ? '<th>操作</th>' : ''}</tr></thead><tbody>${rows
     .map(({ e, i }) => {
       const dir = direction(e) * e.amount
-      return `<tr data-act="edit:${i}"><td>${esc(e.date)}</td><td><button type="button" class="summary" title="${esc(e.desc)}">${esc(e.desc || e.type)}</button></td>
+      return `<tr data-act="edit:${i}"><td>${esc(e.date)}</td><td><button type="button" class="summary" title="${esc(e.desc)}">${esc(e.desc || e.type)}</button>${e.group ? '<small> · 复合</small>' : ''}${e.serial ? '<br><small>' + esc(e.serial) + '</small>' : ''}</td>
       <td><span class="tag ${dir > 0 ? 'in' : dir < 0 ? 'out' : 'non'}">${esc(e.type)}</span></td>
       <td>${esc(accountNames[e.d])}</td><td>${esc(accountNames[e.k])}</td>
       <td class="num value ${dir > 0 ? 'up' : dir < 0 ? 'down' : ''}">${dir > 0 ? '+' : ''}${money(dir || e.amount)}</td>

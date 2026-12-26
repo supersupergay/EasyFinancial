@@ -61,7 +61,17 @@ export async function exportForms(forms, company, filename) {
   await save(wb, filename)
 }
 
-const fields = ['日期', '业务类别', '摘要', '金额', '借方科目', '贷方科目', '现金流量行次']
+const fields = [
+  '日期',
+  '业务类别',
+  '摘要',
+  '金额',
+  '借方科目',
+  '贷方科目',
+  '现金流量行次',
+  '银行流水号',
+  '分录组',
+]
 export async function exportRows(rows, filename, standard = small) {
   const {
     accounts,
@@ -85,7 +95,7 @@ export async function exportRows(rows, filename, standard = small) {
   const sheet = table(
     '账目流水',
     fields,
-    [18, 20, 42, 18, 24, 24, 18],
+    [18, 20, 42, 18, 24, 24, 18, 24, 40],
     rows.map((e) => [
       e.date,
       e.type,
@@ -94,6 +104,8 @@ export async function exportRows(rows, filename, standard = small) {
       accounts[e.d],
       accounts[e.k],
       e.cf || '',
+      e.serial || '',
+      e.group || '',
     ]),
   )
   sheet.getColumn(4).numFmt = '0.00'
@@ -203,6 +215,10 @@ async function read(file, options) {
           [
             get('B1'),
             get(bs ? 'I2' : s.columnCount > 5 ? 'F2' : 'E2'),
+            '纳税人识别号：' +
+              (s.getCell(bs ? 'D3' : 'C3').formula
+                ? s.getCell(bs ? 'D3' : 'C3').result || ''
+                : get(bs ? 'D3' : 'C3')),
             '编制单位：' + get(bs ? 'H3' : 'E3'),
             '税款所属期起止：' + from + '至' + to,
           ],
@@ -219,7 +235,11 @@ async function read(file, options) {
         return rows
       }
       const rows = []
-      s.eachRow((r) => rows.push(Array.from({ length: 8 }, (_, j) => value(r.getCell(j + 1)))))
+      s.eachRow((r) =>
+        rows.push(
+          Array.from({ length: options?.type === 'ledger' ? 9 : 8 }, (_, j) => value(r.getCell(j + 1))),
+        ),
+      )
       return rows
     })
 }
@@ -240,10 +260,11 @@ export async function importRows(file, start, standard = small) {
     rows?.length && fields.slice(0, 4).every((v, j) => rows[0][j] === v),
     '首行应为 日期、业务类别、摘要、金额，请使用流水模板',
   )
+  const groups = new Map()
   return rows
     .slice(1)
     .filter((r) => r.some((x) => x !== ''))
-    .map(([date, type, desc, v, d, k, c], i) => {
+    .map(([date, type, desc, v, d, k, c, serial, group], i) => {
       try {
         const e = entry(type, String(date), String(desc ?? ''), amount(v), standard)
         if (type === custom) Object.assign(e, { d: byName[d], k: byName[k], cf: Number(c || 0) })
@@ -252,6 +273,11 @@ export async function importRows(file, start, standard = small) {
             (!d || accounts[e.d] === d) && (!k || accounts[e.k] === k) && (!c || Number(c) === e.cf),
             '类别和分录不一致，请清空多余的科目和行次',
           )
+        if (serial && /^(银行流水号|流水号|单号)$/.test(rows[0][7])) e.serial = String(serial)
+        if (group && rows[0][8] === '分录组') {
+          if (!groups.has(group)) groups.set(group, crypto.randomUUID())
+          e.group = groups.get(group)
+        }
         validateEntry(e, start, standard)
         return e
       } catch (err) {

@@ -1848,3 +1848,39 @@ dialog.pastDialog {width:min(820px,95vw)}
 }
 
 .partialNotice { margin-bottom: var(--gap); }
+
+/* Import status, journal and recovery */
+.integrity {padding:16px 20px;margin:12px 0;overflow-wrap:anywhere}
+.integrity summary,#calcDetail summary {cursor:pointer;color:var(--ink);font-weight:600}
+.integrity .table {min-width:490px;margin-top:12px}
+.integrity .table td {padding:9px}
+.integrity p {font-size:13px;line-height:1.65}
+.integrity .pending {color:#915509}
+.duplicates {max-height:32vh;overflow:auto}
+.repeat,.grid #vatPanel label.row {display:flex;flex-direction:row;align-items:center;gap:9px;padding:10px 0}
+.repeat {line-height:1.65;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.grid #vatPanel input[type=checkbox],.repeat input {width:17px;flex:none}
+#vatPanel,.leg {border-radius:10px;background:#f2f6fc;padding:12px}
+#vatPanel [hidden],#vatPanel[hidden],.grid #vatPanel label[hidden]{display:none}
+.leg {margin-bottom:10px;gap:10px}
+.leg button {justify-self:start}
+dialog.journal {width:min(680px,96vw)}
+#balanceLeg {font-variant-numeric:tabular-nums;font-weight:600}
+#calcDetail:not(:empty){padding:8px;background:#eef5ff;margin:8px 0}
+#calcDetail details {max-height:130px;overflow:auto}
+@media(max-width:700px){
+  .integrity {padding:12px}
+  .listrow {flex-wrap:wrap;overflow-wrap:anywhere}
+  .actions {flex-wrap:wrap}
+}
+dialog.entryEditor {width:min(620px,96vw)}
+dialog:is(.entryEditor,.journal,.editReport,.importReview) form {
+  display:flex;
+  flex-direction:column;
+  max-height:92vh;
+}
+dialog:is(.entryEditor,.journal,.editReport,.importReview) .body {
+  min-height:0;
+  overflow:auto;
+}
+dialog:is(.entryEditor,.journal,.editReport,.importReview) :is(header,footer) {flex:none}

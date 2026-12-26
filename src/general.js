@@ -1,5 +1,6 @@
+import { totalsFor, fill } from './rules.js'
 // 财会〔2019〕6 号附件 2。数字 ID 供内部过账和核对使用，正式会企表不印行次。
-import { sum, range, seq } from './amounts.js'
+import { sum, seq } from './amounts.js'
 const lines = (s) => ['', ...s.trim().split('\n')]
 const B = lines(`
 货币资金
@@ -154,11 +155,7 @@ const C = lines(`
 加：期初现金及现金等价物余额
 六、期末现金及现金等价物余额`)
 const names = { b: B, y: B, p: P, c: C, lp: P, lc: C }
-const totals = {
-  b: [14, 33, 34, 48, 59, 60, 71, 72],
-  p: [19, 22, 24, 25, 27, 28, 33, 40],
-  c: [4, 9, 10, 16, 21, 22, 26, 30, 31, 33, 35],
-}
+const totals = totalsFor('general')
 const keys = (key) =>
   seq(1, names[key].length - 1).filter((i) => !totals[key === 'y' ? 'b' : key.slice(-1)].includes(i))
 const detail = (k, i) =>
@@ -174,40 +171,7 @@ const accounts = Object.fromEntries(
   ),
 )
 function full(k, values = {}) {
-  const r = names[k].map((_, i) => values[i] ?? 0)
-  if (k === 'b') {
-    r[14] = range(r, 1, 13)
-    r[33] = range(r, 15, 32)
-    r[34] = sum(r[14], r[33])
-    r[48] = range(r, 35, 47)
-    r[59] = sum(r[49], r[50], range(r, 53, 58))
-    r[60] = sum(r[48], r[59])
-    r[71] = sum(r[61], r[62], r[65], -r[66], range(r, 67, 70))
-    r[72] = sum(r[60], r[71])
-  } else if (k === 'p') {
-    // 减值损失和公允价值变动按报表正负号列示。明细不再参与求和。
-    r[19] = sum(r[1], -range(r, 2, 7), r[10], r[11], range(r, 14, 18))
-    r[22] = sum(r[19], r[20], -r[21])
-    r[24] = sum(r[22], -r[23])
-    r[25] = sum(r[24], -r[26])
-    r[28] = range(r, 29, 32)
-    r[33] = range(r, 34, 39)
-    r[27] = sum(r[28], r[33])
-    r[40] = sum(r[24], r[27])
-  } else {
-    r[4] = range(r, 1, 3)
-    r[9] = range(r, 5, 8)
-    r[10] = sum(r[4], -r[9])
-    r[16] = range(r, 11, 15)
-    r[21] = range(r, 17, 20)
-    r[22] = sum(r[16], -r[21])
-    r[26] = range(r, 23, 25)
-    r[30] = range(r, 27, 29)
-    r[31] = sum(r[26], -r[30])
-    r[33] = sum(r[10], r[22], r[31], r[32])
-    r[35] = sum(r[33], r[34])
-  }
-  return r
+  return fill('general', k, names, values)
 }
 const templates = {
   销售收款: ['b1', 'p1', 1],
