@@ -1,3 +1,4 @@
+import { totalsFor, fill } from './rules.js'
 import { check, money, LIMIT, add, sum, range, seq } from './amounts.js'
 export { check, money, cents } from './amounts.js'
 import { general, generalForms } from './general.js'
@@ -115,7 +116,7 @@ export const C = lines(`
 加：期初现金余额
 五、期末现金余额`)
 export const names = { b: B, y: B, p: P, c: C, lp: P, lc: C }
-export const totals = { b: [15, 20, 29, 30, 41, 46, 47, 52, 53], p: [21, 30, 32], c: [7, 13, 19, 20, 22] }
+export const totals = totalsFor('small')
 export const keys = (key) =>
   names[key].map((_, i) => i).filter((i) => i && !totals[key === 'y' ? 'b' : key.slice(-1)].includes(i))
 export const opening = () => Object.fromEntries(Object.keys(names).map((k) => [k, {}]))
@@ -128,29 +129,7 @@ export function shift(month, n) {
 export const lastDay = (m) => new Date(+m.slice(0, 4), +m.slice(5), 0).getDate()
 export const goodMonth = (m) => typeof m === 'string' && /^(19|20|21)\d\d-(0[1-9]|1[0-2])$/.test(m)
 export function full(type, values = {}) {
-  const r = names[type].map((_, i) => values[i] ?? 0)
-  if (type === 'b') {
-    r[15] = sum(range(r, 1, 9), r[14])
-    r[20] = add(r[18], -r[19])
-    r[29] = sum(r[16], r[17], range(r, 20, 28))
-    r[30] = add(r[15], r[29])
-    r[41] = range(r, 31, 40)
-    r[46] = range(r, 42, 45)
-    r[47] = add(r[41], r[46])
-    r[52] = range(r, 48, 51)
-    r[53] = add(r[47], r[52])
-  } else if (type === 'p') {
-    r[21] = sum(r[1], -r[2], -r[3], -r[11], -r[14], -r[18], r[20])
-    r[30] = sum(r[21], r[22], -r[24])
-    r[32] = add(r[30], -r[31])
-  } else {
-    r[7] = sum(r[1], r[2], -range(r, 3, 6))
-    r[13] = add(range(r, 8, 10), -range(r, 11, 12))
-    r[19] = sum(r[14], r[15], -range(r, 16, 18))
-    r[20] = sum(r[7], r[13], r[19])
-    r[22] = add(r[20], r[21])
-  }
-  return r
+  return fill('small', type, names, values)
 }
 const parents = { b: { 10: 9, 11: 9, 12: 9, 13: 9 }, p: {} }
 for (const [parent, end] of [
@@ -247,6 +226,8 @@ export function validateEntry(e, start, standard = small) {
       date.slice(0, 7) >= start,
     '日期无效或早于启用月份',
   )
+  for (const k of ['serial', 'group'])
+    if (e[k] != null) check(typeof e[k] === 'string' && e[k].length <= 80, '单号或分组无效')
   check(typeof desc === 'string' && desc.length <= 120, '摘要请控制在 120 字以内')
   check(Number.isSafeInteger(amount) && amount !== 0 && Math.abs(amount) <= LIMIT, '请填写非零金额')
   check(
@@ -285,7 +266,31 @@ export function validateBook(book) {
         '期初金额或行次无效',
       )
   }
-  for (const e of entries) validateEntry(e, start, standard)
+  check(
+    !book.aliases || (Array.isArray(book.aliases) && book.aliases.every((v) => typeof v === 'string')),
+    '曾用名无效',
+  )
+  check(!book.taxId || typeof book.taxId === 'string', '税号无效')
+  check(
+    !open.log ||
+      (Array.isArray(open.log) &&
+        open.log.every(
+          (r) =>
+            r && ['changes', 'adjustments', 'values', 'notes', 'ranges'].every((k) => Array.isArray(r[k])),
+        )),
+    '导入记录无效',
+  )
+  const groups = new Map()
+  for (const e of entries) {
+    validateEntry(e, start, standard)
+    if (e.group) {
+      const group = groups.get(e.group) || { date: e.date, count: 0 }
+      check(group.date === e.date, '复合分录不能跨日期')
+      group.count++
+      groups.set(e.group, group)
+    }
+  }
+  for (const g of groups.values()) check(g.count >= 2, '复合分录缺少明细')
   function validateReport(type, values, title = '历史报表') {
     check(Array.isArray(values) && values.length === names[type].length, title + '数据格式无效')
     check(
@@ -294,6 +299,17 @@ export function validateBook(book) {
       title + '数据不平衡',
     )
     if (type === 'b') check(values[standard.assets] === values[standard.total], '历史资产负债表不平衡')
+  }
+  for (const row of Object.values(open.references || {})) {
+    for (const [key, v] of Object.entries(row)) {
+      check(['p', 'yp', 'c', 'yc'].includes(key), '参考列格式无效')
+      if (v !== null) validateReport(key.slice(-1), v, '参考列')
+    }
+  }
+  if (open.identity) {
+    const { company, taxId } = open.identity
+    check((!company || typeof company === 'string') && (!taxId || typeof taxId === 'string'), '来源企业无效')
+    check(!taxId || !book.taxId || taxId === book.taxId, '来源企业税号不一致')
   }
   for (const [period, data] of Object.entries(open.filings || {})) {
     const fields =

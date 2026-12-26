@@ -66,7 +66,7 @@ function heading(sheet, form, company, linked) {
   text(1, 2, w, title + suffix, 'center', 14, true)
   text(2, w, w, code.replaceAll(' ', '') + '   单位：元', 'right')
   const fields = [
-    ['纳税人识别号', 'D3', ''],
+    ['纳税人识别号', 'D3', form.taxId || ''],
     ['纳税人名称', 'H3', company],
     ['所属期起', 'D4', new Date(startDate + 'T00:00:00Z')],
     ['所属期止', 'H4', new Date(endDate + 'T00:00:00Z')],

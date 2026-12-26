@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 with TemporaryDirectory() as tmp, sync_playwright() as pw:
     executable = os.getenv('CHROMIUM')
     browser = pw.chromium.launch(executable_path=executable or None)
-    page = browser.new_page(offline=True,locale='zh-CN')
+    page = browser.new_context(offline=True,locale='zh-CN').new_page()
     page.set_default_timeout(4000)
     errors, requests = [], []
     page.on('pageerror',lambda err: errors.append(str(err)))
@@ -22,6 +22,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         url = 'http://localhost/'
         page.route(url,lambda r:r.fulfill(path=path))
     page.goto(url)
+    page.wait_for_selector('.status')
     def click(act):
         page.locator('[data-act="'+act+'"]').first.click()
     def save():
@@ -86,8 +87,16 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         click('close')
         return output
     def active():
-        state=json.loads(page.evaluate('localStorage.getItem("easyfinancial.v1")'))
-        return next(b for b in state['books'] if b['id']==state['active'])
+        page.locator('.status').filter(has_text='正在保存').wait_for(state='hidden')
+        return page.evaluate("""async () => {
+            const read = r => new Promise(ok=>r.onsuccess=()=>ok(r.result))
+            const db = await read(indexedDB.open('easyfinancial.v2'))
+            const tx = db.transaction(['books','meta'])
+            const meta = await read(tx.objectStore('meta').get('state'))
+            const book = await read(tx.objectStore('books').get(meta.active))
+            db.close()
+            return book
+        }""")
     try:
         assert '示例账套' in page.inner_text('body')
         create('模拟商店','2025-01')
@@ -110,6 +119,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         page.fill('[name=amount]','1.27')
         save()
         page.reload()
+        page.wait_for_selector('.status')
         assert '122.77' in page.inner_text('.cards')
         click('export')
         forms=download('forms.xlsx',save)
@@ -216,6 +226,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert active()['open']['quarters']['2025-Q1']['b'][1]==150000
         assert not active()['open']['b'].get('1')
         page.reload()
+        page.wait_for_selector('.status')
         click('nav:2')
         assert '缺少导入' in page.inner_text('#openSummary')
         upload('uploadForms',q2[0],source='quarter2')
@@ -228,6 +239,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
         assert active()['open']['p']['1']==62345 and active()['open']['b']['1']==166000
         assert len(active()['open']['quarters'])==2
         page.reload()
+        page.wait_for_selector('.status')
         click('nav:2')
         before=active()
         click('past:quarter2')
@@ -499,6 +511,11 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             page.set_input_files('[name=file]',annual)
             page.click('dialog [type=submit]')
         create('示例乙','2026-04','general')
+        annual_profit('0.00')
+        page.wait_for_selector('dialog #error:not(:empty)')
+        assert '编制单位不一致' in page.inner_text('#error')
+        click('close')
+        create('示例甲','2026-04','general')
         before=active()
         annual_profit('0.00')
         page.wait_for_selector('[name=confirmAdjustments]')
@@ -616,9 +633,129 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
             assert page.input_value('#reportMode')==kind and page.is_visible('.paper')
             click('nav:0')
         assert active()['period']=='2025-05'
+        # Remove the cumulative columns. Q2 alone must not export as a zero opening.
+        import re
+        only=Path(tmp)/'singleQ2.xlsx'
+        with ZipFile(q2[0]) as src, ZipFile(only,'w') as dest:
+            for filename in src.namelist():
+                data=src.read(filename)
+                if filename in ['xl/worksheets/sheet2.xml','xl/worksheets/sheet3.xml']:
+                    data=re.sub(rb'<c r="[EF](?:[5-9]|[1-9][0-9]+)"[^>]*?(?:/>|>.*?</c>)',b'',data)
+                dest.writestr(filename,data)
+        create('示例甲','2025-07','general')
+        upload('uploadForms',only,'quarter2')
+        click('saveOpen')
+        click('nav:0')
+        click('span:year')
+        assert '暂不能导出' in page.inner_text('.integrity')
+        click('nav:3')
+        assert '缺少导入' in page.inner_text('main')
+        click('export')
+        for fmt in ['excel','print']:
+            page.select_option('[name=format]',fmt)
+            page.click('dialog [type=submit]')
+            assert '暂不能导出' in page.inner_text('#error')
+        click('close')
+        page.evaluate("window.dispatchEvent(new Event('beforeprint'))")
+        assert '缺少导入' in page.text_content('#print')
+        click('nav:2')
+        upload('uploadForms',q1[0],'quarter1')
+        click('saveOpen')
+        click('trace')
+        assert 'singleQ2.xlsx' in page.inner_text('dialog')
+        click('close')
+        click('nav:3')
+        assert '1,660.00' in page.inner_text('.paper')
+        click('export')
+        download('recovered.xlsx',save)
+        # Integrated journal, VAT, export, recovery and migration checks.
+        create('模拟销货','2020-01','general')
+        click('nav:1')
+        click('add')
+        page.fill('[name=amount]','113')
+        page.fill('[name=serial]','TEST001')
+        page.check('[name=vat]')
+        page.fill('[name=rate]','13')
+        assert '税额 13.00' in page.inner_text('#taxPreview')
+        save()
+        e=active()['entries']
+        assert [r['amount'] for r in e]==[10000,1300] and e[0]['group']==e[1]['group']
+        click('compound')
+        page.locator('#legs input').nth(0).fill('20')
+        page.locator('#legs input').nth(1).fill('1.2')
+        assert '21.20' in page.inner_text('#balanceLeg')
+        save()
+        assert len(active()['entries'])==4
+        page.fill('#query','TEST001')
+        assert '共 2 笔' in page.inner_text('#count')
+        click('rows')
+        filtered=download('filtered.xlsx',save)
+        with ZipFile(filtered) as wb:
+            assert len(ET.fromstring(wb.read('xl/worksheets/sheet1.xml')).findall('.//{*}row'))==3
+        page.fill('#query','')
+        click('delete:0')
+        save()
+        assert len(active()['entries'])==2
+        upload('import',filtered)
+        assert active()['entries'][-1]['serial']=='TEST001'
+        click('import')
+        page.set_input_files('[name=file]',filtered)
+        save()
+        assert page.locator('.repeat').count()==2
+        click('close')
+        click('nav:7')
+        click('secure')
+        page.fill('[name=password]','模拟测试口令123')
+        page.fill('[name=repeat]','模拟测试口令123')
+        secure=download('secure.json',save)
+        assert '模拟销货' not in secure.read_text()
+        click('restore')
+        page.set_input_files('[name=file]',secure)
+        save()
+        page.fill('[name=password]','模拟测试口令123')
+        save()
+        page.wait_for_selector('dialog h2:text("确认恢复")')
+        save()
+        assert len(active()['entries'])==4
+        click('period')
+        click('month:2020-02')
+        click('nav:6')
+        page.locator('.listrow').filter(has_text='当前账套').locator('[data-act^="remove:"]').click()
+        save()
+        click('nav:0')
+        assert '示例账套' in page.inner_text('.company') and page.is_visible('.cards')
+        click('nav:7')
+        click('snapshot:0')
+        save()
+        assert active()['name']=='模拟销货'
+        migrated=browser.new_page(offline=True)
+        if executable:
+            migrated.route(url,lambda r:r.fulfill(path=path))
+        old=json.dumps({'books':[active(),{'id':'bad'}],'active':'bad'})
+        migrated.add_init_script("localStorage.setItem('easyfinancial.v1',"+json.dumps(old)+")")
+        migrated.goto(url)
+        migrated.wait_for_selector('.status')
+        assert '模拟销货' in migrated.inner_text('.company')
+        assert '已隔离 1' in migrated.inner_text('main')
+        assert migrated.evaluate("localStorage.getItem('easyfinancial.v1')")==old
+        migrated.close()
+        # Opening the same database in another tab must not allow stale writes.
+        stale=page.context.new_page()
+        if executable:
+            stale.route(url,lambda r:r.fulfill(path=path))
+        stale.goto(url)
+        stale.wait_for_selector('.status')
+        click('period')
+        click('month:2020-04')
+        assert active()['period']=='2020-04'
+        stale.click('[data-act=period]')
+        stale.click('[data-act="month:2020-05"]')
+        stale.locator('.status').filter(has_text='请备份').wait_for()
+        assert active()['period']=='2020-04'
+        stale.close()
         assert not errors,errors
         assert not [u for u in requests if not u.startswith('blob:') and u!=url],requests
-        print('通过：按年季月查看概览及流水、往期报表只读查看、分次导入缺表和实际差异分别提示、单一期间选择、年报与四季报分开取数、上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、季末余额与同期比较、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
+        print('通过：价税拆分、复合分录及单号回读、筛选导出、缺报拦截、加密备份、删除恢复、损坏记录隔离与升级、并发写保护、按年季月查看概览及流水、往期报表只读查看、分次导入缺表和实际差异分别提示、单一期间选择、年报与四季报分开取数、上年利润分类补列确认与差额校验、三页税务报送 PDF、跨行表头、季末余额与同期比较、三项新准则、季报、两种制度 PDF 与 XLSX 回读、逐季汇总、同期比较、离线运行、建账、期初、增删改、自定义分录、持久化、Excel 三表及流水回读、去重、备份恢复、打印和窄屏。')
     except Exception:
         print(errors, page.locator('body').inner_text()[-400:])
         raise

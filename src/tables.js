@@ -1,5 +1,5 @@
 import { general } from './general.js'
-import { check, cents, money, shift, pad, titles, small, combine, hasColumn } from './model.js'
+import { lastDay, check, cents, money, shift, pad, titles, small, combine, hasColumn } from './model.js'
 const radicals = {
   '⻓': '长',
   '⻛': '风',
@@ -41,6 +41,33 @@ const label = (v) =>
     .replace(/^(购建固定资产无形资产和其他(?:长期|非流动)资产)所支付的现金$/, '$1支付的现金')
     // 只归一化这六项的措辞，保留收付方向和活动类别。
     .replace(/^(收到|支付)的?其[他它]与(经营|投资|筹资)活动(?:有关|相关)的现金$/, '$1其他与$2活动有关的现金')
+// Match duplicate detail names within their parent block, even when zero rows were omitted.
+export function itemMatcher(s, kind) {
+  const index = new Map(),
+    seen = new Set()
+  s.names[kind].forEach((v, i) => {
+    if (i) index.set(label(v), [...(index.get(label(v)) || []), i])
+  })
+  let parent
+  const match = (name, number) => {
+    const candidates = index.get(label(name)) || []
+    let id = candidates[0]
+    if (candidates.length > 1) {
+      const byParent = candidates.find((i) => s.detail(kind, i) === parent)
+      const byNumber = candidates.find((i) => i === Number(number))
+      id = byParent && byNumber && byParent !== byNumber ? undefined : byParent || byNumber
+    }
+    if (!id || seen.has(id)) return
+    if (kind === 'b' && id >= s.liabilities && !s.detail(kind, id)) parent = id
+    seen.add(id)
+    return id
+  }
+  match.known = (name) => index.has(label(name))
+  return match
+}
+function lineNumber(headers, row, off) {
+  return /^(行次|栏次)$/.test(headers[off + 1]) ? row[off + 1] : null
+}
 // The Shenzhen general-enterprise form leaves both per-share fields editable.
 // These are ratios, not profit amounts or cents to carry into the account book.
 export function perShare(name) {
@@ -633,6 +660,19 @@ export function pdfTables(pages, options = {}) {
   check(sheets.length, '未找到财务报表或流水，请选择包含明细和金额列的文件')
   return sheets
 }
+function explicitRange(text) {
+  const match = clean(text)
+    .replace(/(\d{4})年(\d{1,2}月\d{1,2}日?[至~—-])(?=\d{1,2}月)/, '$1年$2$1年')
+    .match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:至|~|—|-)(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/)
+  if (!match) return
+  const [, y, m, d, yy, mm, dd] = match
+  const end = yy + '-' + pad(+mm)
+  check(
+    y === yy && +m >= 1 && +m <= +mm && +mm <= 12 && +d === 1 && +dd === lastDay(end),
+    '所属期未覆盖完整月份或跨年，请核对实际起止日期，不能直接作为整期报表导入',
+  )
+  return { from: y + '-' + pad(+m) + '-01', to: end + '-' + pad(+dd), first: +m, last: +mm }
+}
 function periodInfo(text) {
   // The submission date often falls in a later quarter, even in a different year.
   const compact = clean(text)
@@ -687,12 +727,14 @@ function checkProfitSplit(all, full, missing, context, adjustments) {
     adjustments.push(details + basis + '拟将持续经营净利润填为 ' + money(full[25]) + ' 元。净利润不变。')
     return
   }
-  throw Error(
+  const error = Error(
     details +
       '两项合计与净利润相差 ' +
       money(Math.abs(continuing - full[25])) +
       ' 元，请核对原表同一列的金额及正负号。',
   )
+  error.line = 25
+  throw error
 }
 // A zero on a subtotal can be a placeholder. Require the original final
 // amounts to corroborate the calculation before offering a replacement.
@@ -715,9 +757,11 @@ function checkTotals(s, kind, all, full, blank, context, adjustments) {
       continue
     }
     const difference = money(Math.abs(full[i] - all[i]))
-    throw Error(
+    const error = Error(
       `${context}${name}与明细合计不符。原表为 ${original}，按明细计算为 ${money(full[i])} 元，相差 ${difference} 元，请核对金额和列序。`,
     )
+    error.line = i
+    throw error
   }
 }
 function readColumn(sheet, h, kind, col, s, context, adjustments, recalculate = false) {
@@ -730,22 +774,18 @@ function readColumn(sheet, h, kind, col, s, context, adjustments, recalculate = 
     seen = new Set(),
     blank = new Set()
   let populated = false
-  const byName = new Map()
-  source.forEach((name, n) => {
-    if (n) byName.set(label(name), [...(byName.get(label(name)) || []), n])
-  })
+  const match = itemMatcher(s, kind)
   for (const row of sheet.slice(h + 1)) {
     for (const off of bs ? [0, right] : [0]) {
       const v = row[off + col],
         name = label(row[off])
       if (s === general && kind === 'p' && perShare(row[off])) continue
       if (!name && clean(v) === '') continue
-      const ids = byName.get(name)
-      if (!ids) {
+      if (!match.known(row[off])) {
         check(!clean(v) || amount(v) === 0, '无法识别带金额的项目「' + (name || '空白') + '」')
         continue
       }
-      const id = ids.find((n) => !seen.has(n))
+      const id = match(row[off], lineNumber(headers, row, off))
       check(id && (!bs || Boolean(off) === id >= s.liabilities), '报表项目重复或位置不符：' + name)
       if (s === small && /^(?:行次|栏次)$/.test(headers[off + 1]))
         check(Number(row[off + 1]) === id, '行次不符：' + name)
@@ -905,7 +945,8 @@ function checkReplacement(before, totals) {
   for (const kind of ['p', 'c']) {
     check(
       !before[kind] || totals[kind],
-      '缺少导入 · 重导后无法计算' + (kind === 'p' ? '利润表' : '现金流量表') +
+      '缺少导入 · 重导后无法计算' +
+        (kind === 'p' ? '利润表' : '现金流量表') +
         '本年累计金额。请先补齐之前的季报，或导入含本年累计金额的报表。原数据未更改。',
     )
   }
@@ -977,6 +1018,8 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
         : shift(start, -1)
   const found = new Set(),
     companies = new Set(),
+    taxIds = new Set(),
+    ranges = new Set(),
     result = structuredClone(open),
     review = [],
     adjustments = []
@@ -1055,6 +1098,19 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     check(!/万元|千元|百万元|亿元|美元|港元/.test(text), '请转换为人民币元后再导入')
     check(!(standard === small ? /会企0?\d/ : /会小企/).test(text), '会计制度与账套不一致')
     const info = periodInfo(text)
+    const span = explicitRange(text)
+    if (span) {
+      if (index && previousYear && span.last === 12 && span.first !== 1 && span.first !== 10)
+        throw Error('年报需覆盖完整年度，请核对实际所属期')
+
+      ranges.add(span.from + ' 至 ' + span.to)
+      if (quarter || compare)
+        check(span.first === span.last - 2 || span.first === 1, '所属期未覆盖完整季度，请核对起止日期')
+    }
+    const taxId = clean(text).match(
+      /(?:纳税人识别号|统一社会信用代码):?([a-zA-Z0-9]{15,20})(?![a-zA-Z0-9])/i,
+    )?.[1]
+    if (taxId) taxIds.add(taxId.toUpperCase())
     const earlierQuarter =
       !quarter &&
       !compare &&
@@ -1121,6 +1177,27 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
       }
       continue
     }
+    if (quarter && standard === general) {
+      result.references ??= {}
+      const id = target.slice(0, 4) + '-Q' + quarter
+      const stored = (result.references[id] ??= {})
+      for (const [key, re] of [
+        [kind, /^上(期|年同期)金额$/],
+        ['y' + kind, /^上年同期累计金额$/],
+      ]) {
+        delete stored[key]
+        const index = col(re)
+        if (index < 1 || !sheet.slice(h + 1).some((row) => clean(row[index]))) continue
+        const notes = []
+        try {
+          const prior = readColumn(sheet, h, kind, index, standard, name, notes)
+          if (!notes.length) stored[key] = prior
+          else stored[key] = null
+        } catch {
+          stored[key] = null
+        }
+      }
+    }
     const current = col(/^本(?:期|季度|季|月|年)(?:金额|发生额|数)$/)
     const ytd = col(/^本年(?:年初至报告期末|累计)(?:金额|发生额|数)?$/)
     const heading = header[current] || ''
@@ -1145,6 +1222,13 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     if (compare) {
       check(single || (info.quarter && cumulative > 0), '请选择对应季度的报表，年报和月报不能作为季报导入')
       const value = single ? read(current) : null
+      if (!value && cumulative > 0) {
+        const old = result.comparisons?.[oldYear + '-Q' + compare]
+        if (old?.[kind]) {
+          delete old[kind]
+          adjustments.push(name + '本次仅有累计列，将清除旧的单季金额，以免新旧数据混用。')
+        }
+      }
       if (value) accept(kind, kind, value)
       if (cumulative > 0) {
         const total = cumulative === current && value ? value : read(cumulative)
@@ -1210,13 +1294,29 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     accept(key, kind, total)
   }
   check(companies.size <= 1, '报表的编制单位不一致')
-  const [company] = companies
+  const [company] = companies,
+    [taxId] = taxIds
+  const identity = open.identity || {}
+  const expected = source.taxId || identity.taxId
+  check(
+    taxIds.size <= 1 && (!expected || !taxId || expected === taxId),
+    '纳税人识别号不一致，请核对文件和目标账套',
+  )
+  const aliases = [source.company, ...(source.aliases || [])].filter(Boolean).map(clean)
+  const agrees = (name) =>
+    !name || !company || name === company || (aliases.includes(name) && aliases.includes(company))
+  check(
+    agrees(identity.company) &&
+      agrees(aliases[0]) &&
+      [...Object.values(open.comparisons || {}), ...Object.values(open.quarters || {})].every((row) =>
+        agrees(row.company),
+      ),
+    '编制单位不一致，请核对文件。企业更名后请在账套管理中登记曾用名。',
+  )
+  if (company || taxId)
+    result.identity = { ...identity, ...(company ? { company } : {}), ...(taxId ? { taxId } : {}) }
   if ((compare || quarter) && company) {
     const history = compare ? (result.comparisons ??= {}) : (result.quarters ??= {})
-    check(
-      Object.values(history).every((row) => !row.company || row.company === company),
-      '与已导入季报的编制单位不一致，请核对文件。',
-    )
     const id = target.slice(0, 4) + '-Q' + (compare || quarter)
     history[id] ??= {}
     history[id].company = company
@@ -1251,6 +1351,8 @@ export function parseStatements(sheets, start, open, source = {}, standard = sma
     open: result,
     found: [...new Set([...found].map((key) => (comparisonKey(key) ? 'compare' : key)))],
     company,
+    taxId,
+    ranges: [...ranges],
     target,
     review,
     differences,
@@ -1270,23 +1372,16 @@ export function statementColumns(sheets, standard) {
     const kind = ['b', 'p', 'c'][index]
     const header = sheet[h].map(clean)
     const right = index === 0 ? header.findIndex((v, i) => i > 0 && /负债|权益/.test(v)) : 0
-    const names = standard.names[kind]
-    const known = new Map()
-    names.forEach((v, id) => {
-      if (id) known.set(label(v), [...(known.get(label(v)) || []), id])
-    })
     for (let col = 1; col < (right || header.length); col++) {
       if (!/余额|金额|发生额|累计|数$/.test(header[col]) || (index > 0 && /^上/.test(header[col]))) continue
       const cells = [],
-        seen = new Set()
+        match = itemMatcher(standard, kind)
       for (const row of sheet.slice(h + 1)) {
         for (const off of right > 0 ? [0, right] : [0]) {
-          const name = clean(row[off]),
-            key = label(name)
+          const name = clean(row[off])
           if (standard === general && kind === 'p' && perShare(name)) continue
-          const id = known.get(key)?.find((n) => !seen.has(n))
+          const id = match(row[off], lineNumber(header, row, off))
           if (!id && !clean(row[off + col])) continue
-          if (id) seen.add(id)
           cells.push({ row, off, id, col: off + col, name, subtotal: standard.totals[kind].includes(id) })
         }
       }
@@ -1298,8 +1393,9 @@ export function statementColumns(sheets, standard) {
           kind,
           title,
           cells,
+          calculate: () => readColumn(sheet, h, kind, col, standard, title, [], true),
           recalculate() {
-            const full = readColumn(sheet, h, kind, col, standard, title, [], true)
+            const full = this.calculate()
             for (const cell of cells) if (cell.subtotal) cell.row[cell.col] = money(full[cell.id], false)
           },
         })
